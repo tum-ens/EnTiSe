@@ -60,14 +60,33 @@ def run_year_chunk(
     households: int,
     occupants_per_household: int,
     energy_intensity_name: Optional[str],
+    household_type: Optional[str] = None,
+    seed: Optional[int] = None,
 ) -> pd.DataFrame:
     """
     Run PyLPG for one chunk (minute resolution). Returns a DataFrame indexed by datetime.
+
+    With ``household_type`` LPG simulates that predefined household alone in house type
+    ``HT23_No_Infrastructure_at_all``, and ``seed`` seeds the LPG engine (None leaves it
+    unseeded). Otherwise LPG simulates ``households`` households of
+    ``occupants_per_household`` random members; that run cannot be seeded, because LPG
+    picks the members' behaviour with random numbers the seed does not reach.
     """
     with requires_extra("electricity-pylpg", "pylpg", feature="PyLPG"):
         import pylpg
         from pylpg.lpg_execution import execute_lpg_tsib
         from pylpg.lpgpythonbindings import EnergyIntensityType
+
+        if household_type:
+            from pylpg import lpgdata
+            from pylpg.lpg_execution import execute_lpg_single_household
+            from pylpg.lpgpythonbindings import CalcOption
+
+    household_ref = None
+    if household_type:
+        household_ref = getattr(lpgdata.Households, str(household_type), None)
+        if household_ref is None:
+            raise ValueError(f"[pylpg] Unknown household_type={household_type!r} for id={obj_id}")
 
     tmp_base = None
     prev_cwd = os.getcwd()
@@ -102,14 +121,28 @@ def run_year_chunk(
     try:
         # Silence all outputs from the external simulator and any native libs it loads
         with _silence_fds():
-            df = execute_lpg_tsib(
-                year=int(year),
-                number_of_households=int(households),
-                number_of_people_per_household=int(occupants_per_household),
-                startdate=start_s,
-                enddate=end_s,
-                energy_intensity=energy_intensity,
-            )
+            if household_ref is not None:
+                df = execute_lpg_single_household(
+                    int(year),
+                    household_ref,
+                    lpgdata.HouseTypes.HT23_No_Infrastructure_at_all,
+                    startdate=start_s,
+                    enddate=end_s,
+                    random_seed=seed,
+                    energy_intensity=energy_intensity,
+                    resolution="00:01:00",
+                    # The household sums hold the electricity profile; the other result files are not read.
+                    calc_options=[CalcOption.JsonHouseholdSumFiles],
+                )
+            else:
+                df = execute_lpg_tsib(
+                    year=int(year),
+                    number_of_households=int(households),
+                    number_of_people_per_household=int(occupants_per_household),
+                    startdate=start_s,
+                    enddate=end_s,
+                    energy_intensity=energy_intensity,
+                )
     except Exception as e:
         raise RuntimeError(f"[pylpg] Execution failed for id={obj_id} year={year}: {e}") from e
     finally:

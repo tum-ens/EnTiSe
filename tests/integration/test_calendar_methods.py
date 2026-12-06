@@ -230,7 +230,9 @@ def test_electricity_energy_equals_the_demand_over_the_run():
 # -- PyLPG and DistrictHeatingSim through stub engines ----------------------------------------------------------------
 
 
-def _stub_lpg(obj_id, year, start, end, households, occupants_per_household, energy_intensity_name):
+def _stub_lpg(
+    obj_id, year, start, end, households, occupants_per_household, energy_intensity_name, household_type=None, seed=None
+):
     """Minute energies whose power is the local wall-clock hour plus one, so a reading reveals its hour."""
     minutes = pd.date_range(start, end, freq="min", inclusive="left", name=C.DATETIME)
     return pd.DataFrame({"Electricity HH1": (minutes.hour.to_numpy(dtype=float) + 1) / 60_000.0}, index=minutes)

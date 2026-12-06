@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -7,7 +8,8 @@ import pandas as pd
 from entise.constants import SEP, Types
 from entise.constants import Columns as C
 from entise.constants import Objects as O
-from entise.core._time import output_index, site_zone
+from entise.core._random import method_rng
+from entise.core._time import RUN_TIME_KEY, output_index, site_zone
 from entise.core.base import Method
 from entise.methods.electricity.utils import extract_hh_electricity_columns, run_year_chunk
 from entise.methods.utils._calendar import read_profile, time_table, wall_window
@@ -24,16 +26,33 @@ class PyLPG(Method):
     its label. On the 23-hour day of the change to summer time the skipped hour is
     not read; on the 25-hour day the repeated hour is read twice.
 
-    pylpg chooses the household members' ages and genders with Python's global
-    random numbers, which EnTiSe does not seed: the run seed of
-    ``Generator.generate`` does not make PyLPG profiles reproducible.
+    An object either names a predefined LPG household with ``household_type``
+    (an attribute of ``pylpg.lpgdata.Households``, such as
+    ``"CHR01_Couple_both_at_Work"``), which LPG simulates alone in house type
+    ``HT23_No_Infrastructure_at_all``, or gives ``households`` and
+    ``occupants_per_household``, for which pylpg draws the members' ages and genders.
+
+    A predefined household is reproducible when the object has a ``seed`` or the run
+    has one (``Generator.generate(..., seed=...)``): the method draws the LPG engine
+    seed from :func:`~entise.core._random.method_rng`. Without either seed, LPG chooses
+    its own seed and the results differ from run to run. Random members are never
+    reproducible: pylpg draws their ages and genders with Python's global random
+    numbers, and LPG picks their behaviour with random numbers the engine seed does
+    not reach, so a seed is ignored for them with a warning.
     """
 
     name = "pylpg"
     types = [Types.ELECTRICITY]
 
-    required_keys = [O.HOUSEHOLDS, O.OCCUPANTS_PER_HOUSEHOLD, O.DATETIMES]
-    optional_keys = {O.ENERGY_INTENSITY: None, O.TIMEZONE: None}
+    required_keys = [O.DATETIMES]
+    optional_keys = {
+        O.HOUSEHOLDS: None,
+        O.OCCUPANTS_PER_HOUSEHOLD: None,
+        O.HOUSEHOLD_TYPE: None,
+        O.ENERGY_INTENSITY: None,
+        O.SEED: None,
+        O.TIMEZONE: None,
+    }
 
     required_data = [O.DATETIMES]
 
@@ -71,8 +90,14 @@ class PyLPG(Method):
         Args:
             obj: Optional object dictionary providing inputs. Recognized keys:
                 - O.ID: Optional identifier used in log messages.
-                - O.HOUSEHOLDS: Number of households to simulate (int, required).
-                - O.OCCUPANTS_PER_HOUSEHOLD: Occupants per household (int, required).
+                - O.HOUSEHOLDS: Number of households to simulate (int); required
+                  without O.HOUSEHOLD_TYPE.
+                - O.OCCUPANTS_PER_HOUSEHOLD: Occupants per household (int); required
+                  without O.HOUSEHOLD_TYPE.
+                - O.HOUSEHOLD_TYPE: Optional predefined LPG household, the name of an
+                  attribute of ``pylpg.lpgdata.Households``. It replaces O.HOUSEHOLDS
+                  and O.OCCUPANTS_PER_HOUSEHOLD.
+                - O.SEED: Optional object seed; see the class docstring.
                 - O.ENERGY_INTENSITY: Optional PyLPG energy intensity profile name.
                 - O.DATETIMES: Optional override key for selecting the datetimes
                   timeseries from the data mapping.
@@ -91,6 +116,8 @@ class PyLPG(Method):
                 - ``datetimes`` (DataFrame or str): The run's datetimes, or the key of their
                   table in ``data``.
                 - ``energy_intensity`` (str): PyLPG energy intensity scenario name.
+                - ``household_type`` (str): Predefined LPG household.
+                - ``seed`` (int): Object seed.
 
         Returns:
             dict: A dictionary with keys:
@@ -111,9 +138,22 @@ class PyLPG(Method):
 
     def _get_input_data(self, obj: dict, data: dict, method_type: str = Types.ELECTRICITY) -> tuple[dict, dict]:
         obj_out = self.get_relevant_objects(obj, method_type)
+        if obj_out.get(O.HOUSEHOLD_TYPE) is None and (
+            obj_out.get(O.HOUSEHOLDS) is None or obj_out.get(O.OCCUPANTS_PER_HOUSEHOLD) is None
+        ):
+            raise ValueError(
+                f"[pylpg] Object {obj_out.get(O.ID)!r} needs '{O.HOUSEHOLD_TYPE}', or both "
+                f"'{O.HOUSEHOLDS}' and '{O.OCCUPANTS_PER_HOUSEHOLD}'."
+            )
         dts_key = Method.get_with_method_backup(obj, O.DATETIMES, method_type, O.DATETIMES)
         table, step, hours = time_table(data, dts_key, site_zone(obj_out))
-        data_out = {O.DATETIMES: table, "step": step, "hours": hours, "run_data": data}
+        data_out = {
+            O.DATETIMES: table,
+            "step": step,
+            "hours": hours,
+            "run_data": data,
+            "lpg_seed": lpg_seed(data, obj_out, method_type),
+        }
         return obj_out, data_out
 
     @staticmethod
@@ -134,6 +174,26 @@ class PyLPG(Method):
         return {"summary": summary, "timeseries": ts}
 
 
+def lpg_seed(data: Mapping[str, Any], obj: Mapping[str, Any], ts_type: str) -> Optional[int]:
+    """Return the LPG seed of one object, or None if neither the object nor the run has a seed.
+
+    The seed is the first draw of the object's :func:`~entise.core._random.method_rng`
+    stream, so it does not depend on the order of the objects or the number of workers.
+    """
+    run_seed = getattr(data.get(RUN_TIME_KEY), "seed", None)
+    if obj.get(O.SEED) is None and run_seed is None:
+        return None
+    if obj.get(O.HOUSEHOLD_TYPE) is None:
+        logger.warning(
+            "[pylpg] Object %r has random household members, which LPG cannot seed; its profile is not reproducible.",
+            obj.get(O.ID),
+        )
+        return None
+    rng = method_rng(data, obj.get(O.ID), ts_type, seed=obj.get(O.SEED))
+    # The LPG engine takes a 32-bit signed seed.
+    return int(rng.integers(0, 2**31 - 1))
+
+
 def calculate_timeseries(processed_obj: Dict[str, Any], processed_data: Dict[str, Any]) -> pd.DataFrame:
     """Compute the electricity load timeseries at the requested resolution using PyLPG.
 
@@ -152,18 +212,20 @@ def calculate_timeseries(processed_obj: Dict[str, Any], processed_data: Dict[str
 
     Args:
         processed_obj: Validated object mapping containing:
-            - O.HOUSEHOLDS
-            - O.OCCUPANTS_PER_HOUSEHOLD
+            - O.HOUSEHOLD_TYPE, or O.HOUSEHOLDS and O.OCCUPANTS_PER_HOUSEHOLD
             - optional O.ENERGY_INTENSITY
-        processed_data: Mapping with the run's normalized O.DATETIMES table and its step.
+        processed_data: Mapping with the run's normalized O.DATETIMES table, its step
+            and the LPG seed (``"lpg_seed"``, None for an unseeded run).
 
     Returns:
         pandas.DataFrame: Single-column DataFrame of integer Watts indexed
         by the run's UTC instants.
     """
     obj_id: str = str(processed_obj.get(O.ID, "obj"))
-    households: int = int(processed_obj[O.HOUSEHOLDS])
-    occ: int = int(processed_obj[O.OCCUPANTS_PER_HOUSEHOLD])
+    household_type: Optional[str] = processed_obj.get(O.HOUSEHOLD_TYPE)
+    households: int = 1 if household_type else int(processed_obj[O.HOUSEHOLDS])
+    occ: int = 0 if household_type else int(processed_obj[O.OCCUPANTS_PER_HOUSEHOLD])
+    seed: Optional[int] = processed_data.get("lpg_seed")
     ei_name: Optional[str] = processed_obj.get(O.ENERGY_INTENSITY)
     zone = site_zone(processed_obj)
 
@@ -192,6 +254,8 @@ def calculate_timeseries(processed_obj: Dict[str, Any], processed_data: Dict[str
                 households=households,
                 occupants_per_household=occ,
                 energy_intensity_name=ei_name,
+                household_type=household_type,
+                seed=None if seed is None else (seed + year - start.year) % (2**31 - 1),
             )
         )
 

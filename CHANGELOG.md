@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- PyLPG simulates a predefined LPG household when an object names it with `household_type`, an attribute of `pylpg.lpgdata.Households` such as `CHR01_Couple_both_at_Work`. LPG runs it alone in house type `HT23_No_Infrastructure_at_all` and writes only the household sum files, which hold the electricity profile.
+- PyLPG profiles of such households are reproducible: an object `seed`, or else the run seed of `Generator.generate(..., seed=...)`, sets the LPG engine seed through `method_rng`, so the profile does not depend on the order of the objects or the number of workers. Random household members (`households` and `occupants_per_household`) still cannot be seeded, because LPG chooses their behaviour with random numbers the engine seed does not reach; a seed given for them is ignored with a warning.
+
+### Changed
+- PyLPG's `households` and `occupants_per_household` are optional keys: an object needs either `household_type` or both of them, and an object with neither raises a `ValueError`.
+
 ## [2.1.0] Streaming generation - 2026-11-26
 
 EnTiSe 2.1.0 adds generation in chunks, so a large run no longer has to hold every time series in memory. It also makes PV and DHW use the tables an object names. The [migration guide](https://entise.readthedocs.io/en/stable/migration.html) lists the changes that can break a working setup or change its results, with what to do about them. The entries below give the details.
