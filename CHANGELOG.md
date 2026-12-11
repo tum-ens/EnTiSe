@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.1.1] Ruhnau heat pump COP - 2026-12-11
+
+EnTiSe 2.1.1 corrects the Ruhnau heat pump COP to follow Ruhnau et al. (2019) and its code, when2heat, so its COPs are lower. The [migration guide](https://entise.readthedocs.io/en/stable/migration.html) says what to do about it.
+
 ### Fixed
 - **Behavior change**: the Ruhnau heat pump now matches Ruhnau et al. (2019) and [when2heat](https://github.com/oruhnau/when2heat). It uses the unrounded coefficients, puts the soil and water sources 5 K below (not above) the ground or groundwater temperature, and bounds the lift below at the new optional key `min_temperature_lift[K]` (default 15). All COPs change; on the example weather they fall by 6–26 %. (`#156`)
 
