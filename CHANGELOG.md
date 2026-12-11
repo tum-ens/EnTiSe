@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Behavior change**: the Ruhnau heat pump now matches Ruhnau et al. (2019) and [when2heat](https://github.com/oruhnau/when2heat). It uses the unrounded coefficients, puts the soil and water sources 5 K below (not above) the ground or groundwater temperature, and bounds the lift below at the new optional key `min_temperature_lift[K]` (default 15). All COPs change; on the example weather they fall by 6–26 %. (`#156`)
+
 ## [2.1.0] Streaming generation - 2026-11-26
 
 EnTiSe 2.1.0 adds generation in chunks, so a large run no longer has to hold every time series in memory. It also makes PV and DHW use the tables an object names. The [migration guide](https://entise.readthedocs.io/en/stable/migration.html) lists the changes that can break a working setup or change its results, with what to do about them. The entries below give the details.
