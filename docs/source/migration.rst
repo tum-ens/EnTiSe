@@ -5,6 +5,36 @@ This page lists, for each release, the changes that can alter your results
 or break an existing setup, with what to do about them. The full list is in
 the changelog.
 
+Migrating to 2.1.1
+------------------
+
+EnTiSe 2.1.1 corrects the Ruhnau heat pump (``"hp": "ruhnau"``) to follow
+Ruhnau et al. (2019) and its code, `when2heat
+<https://github.com/oruhnau/when2heat>`_. No setup breaks, but its results
+change.
+
+**Ruhnau COPs are lower.** Every COP from the Ruhnau heat pump changes. On the
+example weather they fall by 6–26 %. Three corrections add up:
+
+- the default coefficients are the unrounded values when2heat uses, not the
+  rounded ones printed in the paper;
+- the soil and water sources are 5 K below the soil or groundwater
+  temperature, not 5 K above it;
+- the temperature lift is bounded below at 15 K, where the fit's
+  manufacturer data end. Before, small lifts, such as an air source in mild
+  weather, gave COPs from outside the fit.
+
+The source offset and the bound also apply to coefficients from
+``cop_coefficients`` or an ``hp_system`` table. Rerun anything built on Ruhnau
+COPs, such as electricity demand derived from heat demand. No setting restores
+the 2.1.0 values.
+
+**The new optional key** ``min_temperature_lift[K]`` sets the lower bound on
+the lift, 15 K by default. Keep the default with the built-in coefficients. If
+your own coefficients were fitted to smaller lifts, set it to the smallest lift
+in their data. A lower bound lets the quadratic run below the data it was
+fitted to.
+
 Migrating to 2.1.0
 ------------------
 
