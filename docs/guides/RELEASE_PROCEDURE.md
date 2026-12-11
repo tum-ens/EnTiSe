@@ -147,9 +147,12 @@ git push origin "refs/tags/$tag"
    )
    ```
 4. Create the GitLab Release for the final tag with the changelog notes,
-   pipeline link and SHA-256 manifest.
+   pipeline link and SHA-256 manifest. Read the Release back and check its
+   name, description and links.
 5. Merge `main` back into `develop` through a merge request from `main`,
    with a merge commit. Don't squash, and don't delete the source branch.
+   Some clients, such as `glab mr create`, turn on deleting the source
+   branch by default, so check that setting before the merge.
    `develop` then contains the release tag, so its development versions
    count from it. Confirm that `git describe origin/develop` starts with the
    new tag, for example `v2.0.0-2-g…`.
