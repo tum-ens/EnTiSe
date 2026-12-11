@@ -5,6 +5,17 @@ This page lists, for each release, the changes that can alter your results
 or break an existing setup, with what to do about them. The full list is in
 the changelog.
 
+Migrating to 2.1.1
+------------------
+
+**Ruhnau COPs are lower.** The Ruhnau heat pump now follows Ruhnau et al.
+(2019) and when2heat, so every COP it gives falls, by 6–26 % on the example
+weather; the changelog lists the corrections. Rerun results built on them; no
+setting restores the 2.1.0 values. The new optional key
+``min_temperature_lift[K]`` (default 15) sets the lower bound on the
+temperature lift. Change it only for your own coefficients fitted to smaller
+lifts.
+
 Migrating to 2.1.0
 ------------------
 
