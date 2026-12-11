@@ -74,6 +74,7 @@ class Objects(metaclass=Namespace):
     LOAD_MAX = f"{LOAD}_max"
     LON = "longitude[degree]"  # Longitude (degree north)
     LAMBDA = "lambda_occ"  # Weighting factor for occupancy, e.g. GeoMA/PHT
+    MIN_TEMP_LIFT = "min_temperature_lift[K]"  # Lower bound on the heat pump temperature lift (K)
     NIGHT_SCHEDULE = "night_schedule"
     NIGHT_SCHEDULE_START = f"{NIGHT_SCHEDULE}_start"  # Start hour for detecting nightly occupancy schedule
     NIGHT_SCHEDULE_END = f"{NIGHT_SCHEDULE}_end"  # End hour for detecting nightly occupancy schedule

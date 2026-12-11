@@ -11,24 +11,33 @@ from entise.core.base import Method
 
 logger = logging.getLogger(__name__)
 
-# Define default heat pump parameters for each technology
+# Default COP coefficients per source, COP = c + b * lift + a * lift**2. They are the unrounded
+# values when2heat uses (input/cop/cop_parameters.csv); Eq. (4) of the paper prints them rounded.
 HP_SYSTEM = {
     defs.HP_AIR: {
-        "a": 0.0005,
-        "b": -0.09,
+        "a": 0.000464,
+        "b": -0.0941,
         "c": 6.08,
     },
     defs.HP_SOIL: {
-        "a": 0.0012,
-        "b": -0.21,
+        "a": 0.001322,
+        "b": -0.2084,
         "c": 10.29,
     },
     defs.HP_WATER: {
-        "a": 0.0012,
-        "b": -0.20,
-        "c": 9.97,
+        "a": 0.001249,
+        "b": -0.2049,
+        "c": 9.99,
     },
 }
+
+# The soil and water sources are this much colder than the soil or groundwater temperature
+# (heat transfer to the brine or an intermediate heat exchanger), in K.
+SOURCE_TEMPERATURE_DROP = 5.0
+SOURCES_WITH_DROP = (defs.HP_SOIL, defs.HP_WATER)
+
+# Lower bound on the temperature lift, in K: the fit's manufacturer data have no smaller lifts.
+DEFAULT_MIN_TEMP_LIFT = 15.0
 
 # Define default temperature parameters for each sink type
 DEFAULT_SINKS = {
@@ -47,28 +56,44 @@ DHW_PARAMS = "dhw_parameters"
 
 
 class Ruhnau(Method):
-    """Heat pump COP model following Ruhnau et al. (2019).
+    """Heat pump COP model following Ruhnau et al. (2019) and its code, when2heat.
 
     Purpose and scope:
-    - Computes coefficient of performance (COP) time series for heat pumps by
-      relating COP to the instantaneous temperature lift between the source
-      (ambient/ground/water) and the sink (space heating or DHW). Source/sink
-      types map to typical supply setpoints and optional temperature gradients.
+    - Computes coefficient of performance (COP) time series for heat pumps from the
+      temperature lift between the source (air, soil or groundwater) and the sink
+      (space heating or DHW), for every time step of the weather.
 
     Method outline:
-    - Parameterize COP as a quadratic function of the temperature lift ΔT based
-      on coefficients for air/soil/water systems, and adjust via a correction
-      factor to reflect realistic performance (defrosting, auxiliaries).
-    - Provide parallel COP streams for space heating and DHW if desired.
+    - Source temperature: the air temperature for ``air``. For ``soil`` and
+      ``water``, 5 K below the soil or groundwater temperature, for the heat
+      transfer to the brine or an intermediate heat exchanger. The soil
+      temperature defaults to an estimate from the 24-hour mean air temperature,
+      the groundwater temperature to 10 °C, so the default water source is 5 °C.
+    - Sink temperature: ``sink_temperature[C] + gradient_sink * T_air``. The
+      defaults are 40 − T_air for radiators, 30 − 0.5 · T_air for floor heating
+      and 50 °C for DHW.
+    - Lift: ΔT = T_sink − T_source, bounded below by ``min_temperature_lift[K]``
+      (default 15 K). The fit's manufacturer data have no smaller lifts, so the
+      quadratic is not evaluated below the bound.
+    - COP = (c + b · ΔT + a · ΔT²) · ``correction_factor`` (default 0.85, for
+      real-world operation against the laboratory data of the fit).
+    - Default coefficients (c, b, a), from when2heat's ``cop_parameters.csv``:
+      air 6.08, −0.0941, 0.000464; soil 10.29, −0.2084, 0.001322; water 9.99,
+      −0.2049, 0.001249. Eq. (4) of the paper prints them rounded. Coefficients
+      from ``cop_coefficients`` or an ``hp_system`` table replace them; the
+      source offset and the lower bound on the lift apply to them as well.
+    - Provides parallel COP streams for space heating and DHW.
 
     Typical use:
     - Combine with HVAC load time series to estimate electrical demand of HP
       systems, or evaluate seasonal performance under different setpoints.
 
-    Reference:
+    References:
     - Ruhnau, O., Hirth, L., & Praktiknjo, A. (2019). Time series of heat demand
-      and heat pump efficiency for energy system modeling. Energy Policy, 125,
-      704–715. doi:10.1016/j.enpol.2019.111179
+      and heat pump efficiency for energy system modeling. Scientific Data, 6, 189.
+      doi:10.1038/s41597-019-0199-y
+    - when2heat, scripts/cop.py and input/cop/cop_parameters.csv:
+      https://github.com/oruhnau/when2heat
     """
 
     types = [Types.HP]
@@ -84,6 +109,7 @@ class Ruhnau(Method):
         O.CORRECTION_FACTOR: DEFAULT_CORRECTION_FACTOR,
         O.COP_COEFFICIENTS: None,
         O.HP_SYSTEM: None,
+        O.MIN_TEMP_LIFT: DEFAULT_MIN_TEMP_LIFT,
         O.TIMEZONE: None,
     }
     required_data = [O.WEATHER]
@@ -124,7 +150,7 @@ class Ruhnau(Method):
                 DataFrame. For example:
 
                 - ``weather`` (DataFrame or str): Weather data with temperatures.
-                - ``hp_source`` (str): Heat pump source type ('ASHP', 'GSHP', 'WSHP').
+                - ``hp_source`` (str): Heat pump source type ('air', 'soil', 'water').
                 - ``hp_sink`` (str): Heat sink type ('floor', 'radiator').
                 - ``temp_sink`` (``sink_temperature[C]``): Temperature setting for heating.
                 - ``gradient_sink`` (float): Gradient setting for heating.
@@ -132,6 +158,8 @@ class Ruhnau(Method):
                 - ``correction_factor`` (float): Efficiency correction factor.
                 - ``hp_system`` (dict or str): System configuration for the heat pump.
                 - ``cop_coefficients`` (dict): Custom coefficients for the COP calculation (a, b, c).
+                - ``min_temperature_lift`` (``min_temperature_lift[K]``): Lower bound on the
+                  temperature lift, 15 K by default.
 
         Returns:
             dict: Dictionary with summary statistics and COP time series for both heating and DHW
@@ -202,6 +230,7 @@ class Ruhnau(Method):
             obj_out[DHW_PARAMS][O.GRADIENT_SINK] = DEFAULT_SINKS[dhw_sink][O.GRADIENT_SINK]
 
         obj_out[O.CORRECTION_FACTOR] = keys[O.CORRECTION_FACTOR]
+        obj_out[O.MIN_TEMP_LIFT] = float(keys[O.MIN_TEMP_LIFT])
 
         # Process weather data
         weather = keys.get(O.WEATHER)
@@ -314,7 +343,8 @@ def _calculate_heating_cop_series(obj, data):
     temp_sink = obj[HEAT_PARAMS][O.TEMP_SINK]
     gradient_sink = obj[HEAT_PARAMS][O.GRADIENT_SINK]
     correction_factor = obj[O.CORRECTION_FACTOR]
-    return _calculate_cop(weather_df, hp_source, hp_coeffs, temp_sink, gradient_sink, correction_factor)
+    min_lift = obj[O.MIN_TEMP_LIFT]
+    return _calculate_cop(weather_df, hp_source, hp_coeffs, temp_sink, gradient_sink, correction_factor, min_lift)
 
 
 def _calculate_dhw_cop_series(obj, data):
@@ -333,7 +363,8 @@ def _calculate_dhw_cop_series(obj, data):
     temp_sink = obj[DHW_PARAMS][O.TEMP_SINK]
     gradient_sink = obj[DHW_PARAMS][O.GRADIENT_SINK]
     correction_factor = obj[O.CORRECTION_FACTOR]
-    return _calculate_cop(weather_df, hp_source, hp_coeffs, temp_sink, gradient_sink, correction_factor)
+    min_lift = obj[O.MIN_TEMP_LIFT]
+    return _calculate_cop(weather_df, hp_source, hp_coeffs, temp_sink, gradient_sink, correction_factor, min_lift)
 
 
 def _calculate_cop(
@@ -343,8 +374,7 @@ def _calculate_cop(
     temp_sink,
     gradient_sink,
     correction_factor,
-    temp_offset_types: tuple = (defs.HP_SOIL, defs.HP_WATER),
-    temp_offset: float = 5,
+    min_lift: float = DEFAULT_MIN_TEMP_LIFT,
 ):
     """Calculate COP time series based on temperature differences.
 
@@ -355,8 +385,7 @@ def _calculate_cop(
         temp_sink (float): Temperature setting for the heat sink
         gradient_sink (float): Gradient for sink temperature calculation
         correction_factor (float): Efficiency correction factor
-        temp_offset_types (tuple, optional): Heat pump source types that need temperature offset
-        temp_offset (float, optional): Temperature offset value
+        min_lift (float, optional): Lower bound on the temperature lift in K
 
     Returns:
         pd.Series: COP time series
@@ -364,12 +393,13 @@ def _calculate_cop(
     # Calculate sink temperature
     sink_temp = temp_sink + gradient_sink * weather_df[C.TEMP_AIR]
 
-    # Calculate temperature difference
-    delta_t = sink_temp - weather_df[defs.SOURCE_MAP[hp_source]]
+    # The soil and water sources are colder than the soil or groundwater temperature
+    source_temp = weather_df[defs.SOURCE_MAP[hp_source]]
+    if hp_source in SOURCES_WITH_DROP:
+        source_temp = source_temp - SOURCE_TEMPERATURE_DROP
 
-    # Apply temperature offset for ground and water source heat pumps
-    if hp_source in temp_offset_types:
-        delta_t -= temp_offset
+    # Temperature lift, bounded below where the fit has no data
+    delta_t = (sink_temp - source_temp).clip(lower=min_lift)
 
     # Apply COP formula and correction factor
     cop_values = _apply_cop_formula(delta_t, coeffs) * correction_factor

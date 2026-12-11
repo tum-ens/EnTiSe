@@ -81,7 +81,10 @@ def get_enriched_description(cls) -> str:
         ),
         "vdi_6007": "VDI 6007: Calculation of transient thermal response of rooms and buildings",
         "dhwcalc": "DHWcalc (Jordan & Vajen): http://www.solar-heating.at/downloads/DHWcalc_english.pdf",
-        "ruhnau": "Ruhnau et al. (heat pump COP vs. ambient temperature): https://doi.org/10.1016/j.enpol.2019.111179",
+        "ruhnau": (
+            "Ruhnau, Hirth & Praktiknjo (2019), Scientific Data 6:189: https://doi.org/10.1038/s41597-019-0199-y; "
+            "code: https://github.com/oruhnau/when2heat"
+        ),
         "geomA": "GeoMA Occupancy: Geiger et al. (geospatial occupancy approximation)",
         "pht": "PHT Occupancy detection via power/heat thresholding",
     }

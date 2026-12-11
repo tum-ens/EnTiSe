@@ -10,6 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- The Ruhnau heat pump takes an optional `min_temperature_lift[K]`, the lower bound on the temperature lift (default 15 K, as in the paper). (`#156`)
+
+### Fixed
+- **Behavior change**: the Ruhnau heat pump follows Ruhnau et al. (2019) and its code, [when2heat](https://github.com/oruhnau/when2heat). Every heating and DHW COP changes. (`#156`)
+  - The default coefficients are when2heat's unrounded values (`input/cop/cop_parameters.csv`), not the rounded ones of the paper's Eq. (4). Air is now 6.08, −0.0941, 0.000464 (c, b, a); soil is 10.29, −0.2084, 0.001322; water is 9.99, −0.2049, 0.001249.
+  - The soil and water sources are 5 K below the soil and groundwater temperatures. Before, they were 5 K above, so the lift was 10 K too small. With the default groundwater of 10 °C, the water source is 5 °C.
+  - The lift is bounded below at `min_temperature_lift[K]`. Before, the COP kept rising as the lift fell below the range of the fit.
+  - Coefficients from `cop_coefficients` or an `hp_system` table are used as given, but the source offset and the lower bound now apply to them as well.
+  - On the example weather, the mean COP falls for every source. Air falls by 6–13 %: it is lower at high lift and capped in mild weather. Soil falls by 19–23 % and water by 22–26 %. For soil, the new coefficients alone would raise the COP at high lift, but the offset outweighs them.
+- The Ruhnau method page and docstring cite the right paper, *Scientific Data* 6:189, doi:10.1038/s41597-019-0199-y. (`#156`)
+
 ## [2.1.0] Streaming generation - 2026-11-26
 
 EnTiSe 2.1.0 adds generation in chunks, so a large run no longer has to hold every time series in memory. It also makes PV and DHW use the tables an object names. The [migration guide](https://entise.readthedocs.io/en/stable/migration.html) lists the changes that can break a working setup or change its results, with what to do about them. The entries below give the details.
