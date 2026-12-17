@@ -385,8 +385,7 @@ def calculate_timeseries(obj, data):
     # Create DataFrame and rename column
     df = pd.DataFrame(power_output, columns=[O.POWER])
 
-    # Calculate and round power (normalize by nominal power)
+    # Normalise by the nominal power and scale to the object's power. The summary rounds; the series does not.
     df[O.POWER] = df[O.POWER] / turbine.nominal_power * power
-    df = df.round(3)
 
     return df

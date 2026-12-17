@@ -323,3 +323,44 @@ def test_wind_speed_without_a_height_is_read_at_10_m_with_one_warning(caplog):
     # One warning for the run, not one per object; it names the column and the way to set the height.
     assert len(warnings) == 1
     assert C.WIND_SPEED in warnings[0] and "10 m" in warnings[0] and "@<height>m" in warnings[0]
+
+
+# Tests for stated power curves, float heights, optional temperature and exact output.
+
+ROUGHNESS = 0.15
+WIND = np.linspace(0.0, 26.0, 24)
+
+
+def _weather(**columns) -> pd.DataFrame:
+    """A day of hourly weather with the given columns (name to values or a constant)."""
+    index = pd.date_range("2025-01-01", periods=24, freq="h", tz="UTC")
+    return pd.DataFrame({C.DATETIME: index, **columns}, index=index)
+
+
+def _series(weather: pd.DataFrame, **inputs) -> np.ndarray:
+    """Generate one wind turbine on ``weather`` and return its power time series."""
+    result = WPLib().generate(data={O.WEATHER: weather}, **inputs)
+    return result["timeseries"][f"{Types.WIND}{SEP}{C.POWER}"].to_numpy()
+
+
+def _windpowerlib(turbine, columns: dict) -> np.ndarray:
+    """Run windpowerlib's default ModelChain directly; ``columns`` maps (name, height) to values."""
+    from windpowerlib import ModelChain
+
+    weather = pd.DataFrame(columns, index=pd.date_range("2025-01-01", periods=24, freq="h", tz="UTC"))
+    weather[("roughness_length", 0)] = ROUGHNESS
+    return ModelChain(turbine).run_model(weather).power_output.to_numpy()
+
+
+def test_output_is_not_rounded():
+    """At power[W] = 1 the output is windpowerlib's power output over the nominal power, unrounded."""
+    from windpowerlib import WindTurbine
+
+    turbine = WindTurbine(turbine_type="E-101/3500", hub_height=135)
+    expected = _windpowerlib(turbine, {("wind_speed", 100): WIND}) / turbine.nominal_power
+
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND, f"{C.TEMP_AIR}@2m": 10.0})
+    output = _series(weather, power=1, turbine_type="E-101/3500", hub_height=135)
+
+    assert output.dtype == np.float64
+    np.testing.assert_array_equal(output, expected)
