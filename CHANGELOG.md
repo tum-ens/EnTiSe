@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Sequential and threaded runs keep the accelerator mode they start with, as process workers already do. Before, a call to `entise.set_accelerator()` during such a run changed the mode for its remaining objects. In `Generator.iter_generate()` without `accelerator`, this applies to each chunk. (`#159`)
 - **Behavior change**: the wind method `wplib` no longer rounds its time series to three decimals, so it now equals windpowerlib's power output divided by the nominal power and scaled to `power[W]`. The summary still rounds to whole numbers, as `pvlib` does. (`#160`)
 - **Behavior change**: the wind method `wplib` keeps non-integer weather column heights, such as `wind_speed[m s-1]@42.5m`; it used to cut them to whole metres. A wind speed at exactly a non-integer `hub_height[m]` is now used as is rather than extrapolated. Weather with whole-metre heights gives the same output. (`#160`)
+- The wind method `wplib` raises a `ValueError` naming the `turbine_type` when windpowerlib's turbine library does not list it, or lists it without the power curve or power coefficient curve that `power_output_model` reads. It used to fail later in windpowerlib with a `TypeError`. (`#160`)
 
 ## [2.1.1] Ruhnau heat pump COP - 2026-12-11
 

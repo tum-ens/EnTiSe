@@ -438,3 +438,25 @@ def test_density_correction_runs_with_temperature_and_pressure():
     corrected = _series(weather, wind_model={"density_correction": True})
 
     assert np.isfinite(corrected).all() and not np.array_equal(corrected, _series(weather))
+
+
+def test_an_unknown_turbine_type_fails_by_name():
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND})
+
+    with pytest.raises(ValueError, match="Unknown turbine type 'NOPE'"):
+        _series(weather, turbine_type="NOPE")
+
+
+def test_a_turbine_type_without_a_power_curve_fails_by_name():
+    """windpowerlib lists N117/3000 with its data but without a power curve."""
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND})
+
+    with pytest.raises(ValueError, match="'N117/3000' has no power curve"):
+        _series(weather, turbine_type="N117/3000", hub_height=120)
+
+
+def test_a_turbine_type_without_a_power_coefficient_curve_fails_by_name():
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND, f"{C.TEMP_AIR}@2m": 10.0, C.SURFACE_AIR_PRESSURE: 1e5})
+
+    with pytest.raises(ValueError, match="'AD116/5000' has no power coefficient curve"):
+        _series(weather, turbine_type="AD116/5000", wind_model={"power_output_model": "power_coefficient_curve"})

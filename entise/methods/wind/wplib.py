@@ -1,4 +1,5 @@
 import logging
+import warnings
 from collections.abc import Mapping
 
 import pandas as pd
@@ -363,6 +364,44 @@ def check_density_inputs(weather: pd.DataFrame, params: Mapping) -> None:
         )
 
 
+# The turbine attribute each power output model reads.
+_CURVES = {"power_curve": "power curve", "power_coefficient_curve": "power coefficient curve"}
+
+
+def library_turbine(wind_turbine, turbine_type: str, hub_height, params: Mapping):
+    """Build a windpowerlib turbine of a type in windpowerlib's turbine library.
+
+    windpowerlib warns, rather than raises, when it lists no such type or no curve for it, and the
+    ModelChain then fails later. This raises at once, naming the type.
+
+    Args:
+        wind_turbine: windpowerlib's ``WindTurbine`` class.
+        turbine_type: The turbine type, as windpowerlib's ``get_turbine_types()`` lists it.
+        hub_height: The hub height in m.
+        params: The ModelChain settings; ``power_output_model`` names the curve the turbine needs.
+
+    Raises:
+        ValueError: If windpowerlib lists no such type, or lists it without the curve the settings read.
+    """
+    from windpowerlib.tools import WindpowerlibUserWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", WindpowerlibUserWarning)
+        turbine = wind_turbine(turbine_type=turbine_type, hub_height=hub_height)
+    if turbine.nominal_power is None and turbine.power_curve is None and turbine.power_coefficient_curve is None:
+        raise ValueError(
+            f"Unknown turbine type {turbine_type!r}: windpowerlib's turbine library does not list it. "
+            "windpowerlib.get_turbine_types() lists the types it has."
+        )
+    model = params.get("power_output_model")
+    if model in _CURVES and getattr(turbine, model) is None:
+        raise ValueError(
+            f"Turbine type {turbine_type!r} has no {_CURVES[model]} in windpowerlib's turbine library, "
+            f"which power_output_model={model!r} reads."
+        )
+    return turbine
+
+
 def calculate_timeseries(obj, data):
     """Calculate wind power generation time series using the windpowerlib package.
 
@@ -400,14 +439,9 @@ def calculate_timeseries(obj, data):
     # Get data
     weather = data[O.WEATHER]
 
-    # Create turbine model
-    turbine = WindTurbine(
-        turbine_type=turbine_type,
-        hub_height=hub_height,
-    )
-
-    # Create model chain and run model
+    # Create turbine model and model chain, and run the model
     params = data.get(O.WIND_MODEL, MODELCHAIN_PARAMS)
+    turbine = library_turbine(WindTurbine, turbine_type, hub_height, params)
     check_density_inputs(weather, params)
     try:
         mc = ModelChain(turbine, **params).run_model(weather)
