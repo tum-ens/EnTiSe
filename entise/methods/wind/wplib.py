@@ -217,9 +217,10 @@ class WPLib(Method):
         # Create arrays for MultiIndex using vectorized operations
         names = [info.get(col, {}).get("name", col) for col in df.columns]
         heights = [info.get(col, {}).get("height") for col in df.columns]
-        # A wind speed without a height is taken at 10 m; other quantities at 0 m, as before.
+        # Heights stay floats, so 42.5 m is not read as 42 m. A wind speed without a height is
+        # taken at 10 m; other quantities at 0 m.
         heights = [
-            int(height) if height is not None else WIND_SPEED_HEIGHT if name == _WIND_SPEED else 0
+            float(height) if height is not None else float(WIND_SPEED_HEIGHT if name == _WIND_SPEED else 0)
             for name, height in zip(names, heights, strict=True)
         ]
         arrays = [names, heights]  # variable_name, height

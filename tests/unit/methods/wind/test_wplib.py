@@ -364,3 +364,25 @@ def test_output_is_not_rounded():
 
     assert output.dtype == np.float64
     np.testing.assert_array_equal(output, expected)
+
+
+def test_a_non_integer_height_is_kept():
+    """A wind speed at 42.5 m is read at 42.5 m, not 42 m."""
+    at = {h: _weather(**{f"{C.WIND_SPEED}@{h}m": WIND, f"{C.TEMP_AIR}@2m": 10.0}) for h in ("42.5", "42")}
+
+    assert not np.array_equal(_series(at["42.5"]), _series(at["42"]))
+
+
+def test_a_wind_speed_at_a_non_integer_hub_height_is_used_unchanged():
+    """A column at exactly the hub height is not extrapolated: the output is the power curve at that speed."""
+    from windpowerlib import WindTurbine
+    from windpowerlib.power_output import power_curve
+
+    turbine = WindTurbine(turbine_type="E-101/3500", hub_height=121.5)
+    curve = turbine.power_curve
+    expected = power_curve(pd.Series(WIND), curve["wind_speed"], curve["value"]).to_numpy() / turbine.nominal_power
+
+    weather = _weather(**{f"{C.WIND_SPEED}@121.5m": WIND, f"{C.TEMP_AIR}@2m": 10.0})
+    output = _series(weather, power=1, turbine_type="E-101/3500", hub_height=121.5)
+
+    np.testing.assert_array_equal(output, expected)
