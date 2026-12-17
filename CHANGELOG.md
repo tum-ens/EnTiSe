@@ -10,6 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- Added an `accelerator` argument to `Generator.generate()` and `Generator.iter_generate()`. It runs one call on `"auto"`, `"numba"` or `"none"` without changing the process default that `entise.set_accelerator()` sets, so runs on different accelerators can share a process. Sequential runs, threads and process workers all use it. An unknown mode raises the `ValueError` of `set_accelerator()` before any object is computed. The accelerator functions are now in the API reference. (`#159`)
+
+### Changed
+- Sequential and threaded runs keep the accelerator mode they start with, as process workers already do. Before, a call to `entise.set_accelerator()` during such a run changed the mode for its remaining objects. In `Generator.iter_generate()` without `accelerator`, this applies to each chunk. (`#159`)
+
 ## [2.1.1] Ruhnau heat pump COP - 2026-12-11
 
 EnTiSe 2.1.1 corrects the Ruhnau heat pump COP to follow Ruhnau et al. (2019) and its code, when2heat, so its COPs are lower. The [migration guide](https://entise.readthedocs.io/en/stable/migration.html) says what to do about it.

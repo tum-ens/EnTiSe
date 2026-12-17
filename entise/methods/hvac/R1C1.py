@@ -333,8 +333,9 @@ def calculate_timeseries_1r1c(
     variant.
 
     The accelerator is chosen by ``entise.get_accelerator``, controlled
-    by the ``ENTISE_ACCELERATOR`` environment variable and the
-    ``entise.set_accelerator`` runtime API.
+    by the ``ENTISE_ACCELERATOR`` environment variable, the
+    ``entise.set_accelerator`` runtime API and the ``accelerator`` argument
+    of ``Generator.generate``.
     """
     from entise.perf import get_accelerator
 

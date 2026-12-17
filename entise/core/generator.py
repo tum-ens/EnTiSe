@@ -4,7 +4,6 @@ import numbers
 from collections.abc import Callable, Iterator
 from collections.abc import Generator as GeneratorIterator
 from contextlib import contextmanager
-from os import getpid
 from typing import Any, Dict, List, Tuple
 
 import pandas as pd
@@ -19,7 +18,7 @@ from entise.core._random import check_run_seed
 from entise.core._time import RUN_TIME_KEY, UTC, RunTime
 from entise.core.runner import Runner
 from entise.core.storage import TimeseriesStorage
-from entise.perf import _get_accelerator_mode, _use_accelerator_mode
+from entise.perf import _check_mode, _get_accelerator_mode, _use_accelerator_mode
 
 logger = logging.getLogger(__name__)
 
@@ -95,11 +94,12 @@ def _process_with_accelerator(
     obj: dict,
     data: Dict[str, pd.DataFrame],
     mode: str,
-    caller_pid: int,
 ) -> Dict[str, Any]:
-    """Use the submitting process mode for this task in a different process."""
-    if getpid() == caller_pid:
-        return process_object(obj, data)
+    """Run one task under the accelerator mode of its call.
+
+    Process and thread workers do not see the caller's context, so the mode travels
+    with the task.
+    """
     with _use_accelerator_mode(mode):
         return process_object(obj, data)
 
@@ -185,12 +185,15 @@ class Generator:
         utc: bool = False,
         seed: int | None = None,
         storage: TimeseriesStorage | None = None,
+        accelerator: str | None = None,
     ) -> Tuple[pd.DataFrame, Dict[Any, Dict[str, pd.DataFrame]]]:
         """
         Generates time series data by processing objects in parallel or sequentially
-        based on the number of workers specified. Process workers use the accelerator
-        mode selected at the time of this call. Supports batching to reduce
-        scheduling and serialization overhead when running in parallel.
+        based on the number of workers specified. Every object of the call, in the
+        caller, a thread or a process worker, uses the same accelerator mode:
+        ``accelerator`` if given, otherwise the process default at the time of this
+        call. Supports batching to reduce scheduling and serialization overhead when
+        running in parallel.
 
         Args:
             data (dict): Dictionary containing input data used for processing.
@@ -227,6 +230,12 @@ class Generator:
                 in between, it calls ``storage.close()`` instead and re-raises the error;
                 chunks already written stay written. Defaults
                 to None, which returns every time series.
+            accelerator (str | None, optional): The accelerator for this call only:
+                ``'auto'``, ``'numba'`` or ``'none'``, as for
+                :func:`~entise.perf.set_accelerator`, without changing the process default.
+                With ``'numba'`` and numba not installed, each object that uses an
+                accelerated solver fails with an ``ImportError``. Defaults to None,
+                which uses the process default.
 
         Returns:
             Tuple[pd.DataFrame, Dict[Any, Dict[str, pd.DataFrame]]]: The summary, with
@@ -237,18 +246,20 @@ class Generator:
         Raises:
             ValueError: If no objects are added to the processing pipeline before
             calling this method, if object ids repeat, if ``seed`` is negative, or,
-            with ``storage``, if ``storage.chunk_size`` is smaller than 1. These are
-            checked before any object is computed.
+            with ``storage``, if ``storage.chunk_size`` is smaller than 1, or if
+            ``accelerator`` is not a valid mode. These are checked before any object
+            is computed.
             TypeError: If ``seed`` is not an integer.
         """
+        mode = None if accelerator is None else _check_mode(accelerator)
         if storage is not None:
             return self._generate_to_storage(
-                data, storage, workers, batch_size, pre_dispatch, backend, show_progress, utc, seed
+                data, storage, workers, batch_size, pre_dispatch, backend, show_progress, utc, seed, mode
             )
 
         object_params, data = self._prepare(data, utc, seed)
         with self._progress(len(object_params), show_progress) as bar:
-            results = self._execute(object_params, data, workers, batch_size, pre_dispatch, backend, bar)
+            results = self._execute(object_params, data, workers, batch_size, pre_dispatch, backend, bar, mode)
         return self._collect_results(results)
 
     def iter_generate(
@@ -262,6 +273,7 @@ class Generator:
         show_progress: bool = True,
         utc: bool = False,
         seed: int | None = None,
+        accelerator: str | None = None,
     ) -> Iterator[Tuple[pd.DataFrame, Dict[Any, Dict[str, pd.DataFrame]]]]:
         """Generate the objects in chunks and yield each chunk's results.
 
@@ -279,9 +291,11 @@ class Generator:
             data (dict): The input data, as for :meth:`generate`.
             chunk_size (int, optional): Number of objects per chunk. It bounds how many
                 time series are held at once. Defaults to 500.
-            workers, batch_size, pre_dispatch, backend, utc, seed: As for
-                :meth:`generate`. ``batch_size`` applies within each chunk; with None,
-                each chunk is split evenly across the workers.
+            workers, batch_size, pre_dispatch, backend, utc, seed, accelerator: As
+                for :meth:`generate`. A stated ``accelerator`` applies to every chunk;
+                with None, each chunk uses the process default at the time it is computed.
+                ``batch_size`` applies within each chunk; with None, each chunk is split
+                evenly across the workers.
             show_progress (bool, optional): If True, display one progress bar for all
                 chunks. Defaults to True.
 
@@ -292,11 +306,13 @@ class Generator:
 
         Raises:
             ValueError: If no objects are added, object ids repeat, ``chunk_size`` is
-                smaller than 1, or ``seed`` is negative.
+                smaller than 1, ``seed`` is negative, or ``accelerator`` is not a valid
+                mode.
             TypeError: If ``seed`` is not an integer.
         """
+        mode = None if accelerator is None else _check_mode(accelerator)
         chunks = self._chunk_results(
-            data, chunk_size, workers, batch_size, pre_dispatch, backend, show_progress, utc, seed
+            data, chunk_size, workers, batch_size, pre_dispatch, backend, show_progress, utc, seed, mode
         )
         return self._iter_collected(chunks)
 
@@ -324,12 +340,13 @@ class Generator:
         show_progress: bool,
         utc: bool,
         seed: int | None,
+        mode: str | None,
     ) -> GeneratorIterator[List[Dict[str, Any]], None, None]:
         """Check the run now, and return an iterator over the per-object results of each chunk."""
         chunk_size = _check_chunk_size(chunk_size)
         object_params, data = self._prepare(data, utc, seed)
         return self._iter_chunks(
-            object_params, data, chunk_size, workers, batch_size, pre_dispatch, backend, show_progress
+            object_params, data, chunk_size, workers, batch_size, pre_dispatch, backend, show_progress, mode
         )
 
     def _iter_chunks(
@@ -342,11 +359,12 @@ class Generator:
         pre_dispatch: int | str,
         backend: str,
         show_progress: bool,
+        mode: str | None,
     ) -> GeneratorIterator[List[Dict[str, Any]], None, None]:
         with self._progress(len(object_params), show_progress) as bar:
             for start in range(0, len(object_params), chunk_size):
                 chunk = object_params[start : start + chunk_size]
-                yield self._execute(chunk, data, workers, batch_size, pre_dispatch, backend, bar)
+                yield self._execute(chunk, data, workers, batch_size, pre_dispatch, backend, bar, mode)
 
     def _generate_to_storage(
         self,
@@ -359,11 +377,12 @@ class Generator:
         show_progress: bool,
         utc: bool,
         seed: int | None,
+        mode: str | None,
     ) -> Tuple[pd.DataFrame, Dict[Any, Dict[str, pd.DataFrame]]]:
         """Feed the chunks of :meth:`iter_generate` into ``storage`` and return the summary."""
         chunk_size = getattr(storage, "chunk_size", TimeseriesStorage.chunk_size)
         chunks = self._chunk_results(
-            data, chunk_size, workers, batch_size, pre_dispatch, backend, show_progress, utc, seed
+            data, chunk_size, workers, batch_size, pre_dispatch, backend, show_progress, utc, seed, mode
         )
         # Keep each object's summary values, which are small, and build the frame once at
         # the end with the same call as generate().
@@ -422,15 +441,23 @@ class Generator:
         pre_dispatch: int | str,
         backend: str,
         bar: tqdm | None,
+        mode: str | None,
     ) -> List[Dict[str, Any]]:
-        """Process the objects, sequentially or with joblib, and return their results in input order."""
+        """Process the objects, sequentially or with joblib, and return their results in input order.
+
+        Every object runs under ``mode``, or under the mode current at this call if it is None.
+        """
+        if mode is None:
+            mode = _get_accelerator_mode()
+
         # Fast path: sequential
         if workers == 1:
             results = []
-            for obj in object_params:
-                results.append(self._safe_process_object(obj, data))
-                if bar is not None:
-                    bar.update(1)
+            with _use_accelerator_mode(mode):
+                for obj in object_params:
+                    results.append(self._safe_process_object(obj, data))
+                    if bar is not None:
+                        bar.update(1)
             return results
 
         # Determine batch size (in objects per joblib-dispatched batch)
@@ -460,11 +487,8 @@ class Generator:
             prefer="processes" if backend == "loky" else None,
         )
 
-        mode = _get_accelerator_mode()
-        caller_pid = getpid()
         tasks = (
-            delayed(_process_with_accelerator)(self._safe_process_object, obj, data, mode, caller_pid)
-            for obj in object_params
+            delayed(_process_with_accelerator)(self._safe_process_object, obj, data, mode) for obj in object_params
         )
 
         # Execute with a progress bar that advances by the number of objects completed
