@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 import numpy as np
 import pandas as pd
@@ -386,3 +387,54 @@ def test_a_wind_speed_at_a_non_integer_hub_height_is_used_unchanged():
     output = _series(weather, power=1, turbine_type="E-101/3500", hub_height=121.5)
 
     np.testing.assert_array_equal(output, expected)
+
+
+def test_wind_speed_alone_runs_under_the_default_settings():
+    """The default ModelChain reads no temperature or pressure, so the weather needs neither."""
+    output = _series(_weather(**{f"{C.WIND_SPEED}@100m": WIND}))
+
+    assert np.isfinite(output).all() and output.max() > 0
+
+
+def test_a_temperature_column_does_not_change_the_default_output():
+    alone = _weather(**{f"{C.WIND_SPEED}@100m": WIND})
+    with_temperature = _weather(**{f"{C.WIND_SPEED}@100m": WIND, f"{C.TEMP_AIR}@2m": 30.0})
+
+    np.testing.assert_array_equal(_series(with_temperature), _series(alone))
+
+
+@pytest.mark.parametrize(
+    "settings, setting",
+    [
+        ({"density_correction": True}, "density_correction"),
+        ({"power_output_model": "power_coefficient_curve"}, "power_output_model"),
+    ],
+)
+@pytest.mark.parametrize(
+    "present, missing",
+    [
+        (C.SURFACE_AIR_PRESSURE, C.TEMP_AIR),
+        (f"{C.TEMP_AIR}@2m", C.SURFACE_AIR_PRESSURE),
+    ],
+)
+def test_a_setting_that_reads_density_names_the_missing_column(settings, setting, present, missing):
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND, present: 100000.0 if "pressure" in present else 10.0})
+
+    with pytest.raises(ValueError, match=rf"{setting}.*{re.escape(missing)}"):
+        _series(weather, wind_model=settings)
+
+
+def test_the_interpolated_density_needs_a_density_column():
+    settings = {"density_correction": True, "density_model": "interpolation_extrapolation"}
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND, f"{C.TEMP_AIR}@2m": 10.0, C.SURFACE_AIR_PRESSURE: 1e5})
+
+    with pytest.raises(ValueError, match=r"density_model.*'density"):
+        _series(weather, wind_model=settings)
+
+
+def test_density_correction_runs_with_temperature_and_pressure():
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND, f"{C.TEMP_AIR}@2m": 10.0, C.SURFACE_AIR_PRESSURE: 1e5})
+
+    corrected = _series(weather, wind_model={"density_correction": True})
+
+    assert np.isfinite(corrected).all() and not np.array_equal(corrected, _series(weather))

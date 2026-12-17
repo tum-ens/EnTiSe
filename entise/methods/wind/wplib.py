@@ -197,7 +197,9 @@ class WPLib(Method):
             level=0,
         )
 
-        weather["temperature"] += UConv.CELSIUS2KELVIN.value
+        # windpowerlib reads the temperature only for the air density; calculate_timeseries checks it is there.
+        if "temperature" in weather.columns.get_level_values(0):
+            weather["temperature"] += UConv.CELSIUS2KELVIN.value
 
         return weather
 
@@ -322,6 +324,45 @@ def modelchain_params(wind_model, data: dict) -> dict:
     return {**MODELCHAIN_PARAMS, **settings}
 
 
+# The weather columns windpowerlib reads for the air density, by density model, with the EnTiSe column.
+_DENSITY_INPUTS = {
+    "barometric": {"temperature": C.TEMP_AIR, "pressure": C.SURFACE_AIR_PRESSURE},
+    "ideal_gas": {"temperature": C.TEMP_AIR, "pressure": C.SURFACE_AIR_PRESSURE},
+    "interpolation_extrapolation": {"density": "density[kg m-3]"},
+}
+
+
+def check_density_inputs(weather: pd.DataFrame, params: Mapping) -> None:
+    """Check that the weather has the columns the ModelChain settings read for the air density.
+
+    windpowerlib computes the air density only for ``power_output_model="power_coefficient_curve"``
+    or ``density_correction=True``. It then reads temperature and pressure, or, with
+    ``density_model="interpolation_extrapolation"``, a density column. Otherwise the weather needs
+    neither.
+
+    Args:
+        weather: The weather as ``process_weather_data`` returns it.
+        params: The ModelChain settings.
+
+    Raises:
+        ValueError: If a column the settings read is missing; the message names the setting and the column.
+    """
+    if params.get("power_output_model") == "power_coefficient_curve":
+        reason = "power_output_model='power_coefficient_curve'"
+    elif params.get("density_correction"):
+        reason = "density_correction=True"
+    else:
+        return
+    density_model = params.get("density_model")
+    present = set(weather.columns.get_level_values(0))
+    missing = [column for name, column in _DENSITY_INPUTS.get(str(density_model), {}).items() if name not in present]
+    if missing:
+        raise ValueError(
+            f"The wind ModelChain setting {reason} reads the air density; with density_model={density_model!r} "
+            f"that needs the weather column(s) {missing}, which the weather lacks."
+        )
+
+
 def calculate_timeseries(obj, data):
     """Calculate wind power generation time series using the windpowerlib package.
 
@@ -367,6 +408,7 @@ def calculate_timeseries(obj, data):
 
     # Create model chain and run model
     params = data.get(O.WIND_MODEL, MODELCHAIN_PARAMS)
+    check_density_inputs(weather, params)
     try:
         mc = ModelChain(turbine, **params).run_model(weather)
     except IndexError as err:

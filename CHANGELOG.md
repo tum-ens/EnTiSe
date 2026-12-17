@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 - Added an `accelerator` argument to `Generator.generate()` and `Generator.iter_generate()`. It runs one call on `"auto"`, `"numba"` or `"none"` without changing the process default that `entise.set_accelerator()` sets, so runs on different accelerators can share a process. Sequential runs, threads and process workers all use it. An unknown mode raises the `ValueError` of `set_accelerator()` before any object is computed. The accelerator functions are now in the API reference. (`#159`)
+- The wind method `wplib` runs on weather without air temperature or pressure when its ModelChain settings do not read the air density, as under the defaults. Where they do (`density_correction=True` or `power_output_model="power_coefficient_curve"`), a missing column raises a `ValueError` that names the setting and the column. (`#160`)
 
 ### Changed
 - Sequential and threaded runs keep the accelerator mode they start with, as process workers already do. Before, a call to `entise.set_accelerator()` during such a run changed the mode for its remaining objects. In `Generator.iter_generate()` without `accelerator`, this applies to each chunk. (`#159`)
