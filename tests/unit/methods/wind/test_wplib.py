@@ -52,9 +52,17 @@ def test_windlib_initialization():
     assert windlib.types == [Types.WIND]
     assert windlib.name == "wplib"
     assert set(windlib.required_keys) == {O.WEATHER}
-    assert set(windlib.optional_keys) == {O.POWER, O.TURBINE_TYPE, O.HUB_HEIGHT, O.WIND_MODEL, O.TIMEZONE}
+    assert set(windlib.optional_keys) == {
+        O.POWER,
+        O.TURBINE_TYPE,
+        O.POWER_CURVE,
+        O.NOMINAL_POWER,
+        O.HUB_HEIGHT,
+        O.WIND_MODEL,
+        O.TIMEZONE,
+    }
     assert windlib.required_data == [O.WEATHER]
-    assert windlib.optional_data == [O.WIND_MODEL]
+    assert windlib.optional_data == [O.WIND_MODEL, O.POWER_CURVE]
 
     # Check output definitions
     assert f"{Types.WIND}{SEP}{C.GENERATION}" in windlib.output_summary
@@ -460,3 +468,119 @@ def test_a_turbine_type_without_a_power_coefficient_curve_fails_by_name():
 
     with pytest.raises(ValueError, match="'AD116/5000' has no power coefficient curve"):
         _series(weather, turbine_type="AD116/5000", wind_model={"power_output_model": "power_coefficient_curve"})
+
+
+def _library_curve(turbine_type: str) -> pd.DataFrame:
+    """The power curve windpowerlib lists for ``turbine_type``, as an EnTiSe power curve table."""
+    from windpowerlib import WindTurbine
+
+    curve = WindTurbine(turbine_type=turbine_type, hub_height=135).power_curve
+    return pd.DataFrame({C.WIND_SPEED: curve["wind_speed"].to_numpy(), C.POWER: curve["value"].to_numpy()})
+
+
+E101 = 3_500_000.0  # nominal power of E-101/3500 in W
+
+
+@pytest.fixture
+def example_weather():
+    return pd.read_csv(os.path.join(EXAMPLE, "common_data", "weather.csv")).iloc[: 14 * 24]
+
+
+def test_a_stated_power_curve_equals_the_library_type(example_weather):
+    """The curve windpowerlib lists for a type, stated with its nominal power, gives that type's output."""
+    by_type = _series(example_weather, power=5e6, turbine_type="E-101/3500", hub_height=135)
+    stated = _series(
+        example_weather, power=5e6, power_curve=_library_curve("E-101/3500"), nominal_power=E101, hub_height=135
+    )
+
+    assert by_type.max() > 0
+    np.testing.assert_array_equal(stated, by_type)
+
+
+def test_a_named_power_curve_equals_one_given_directly(example_weather):
+    curve = _library_curve("E-101/3500")
+    obj = {O.ID: "t", O.WEATHER: O.WEATHER, O.NOMINAL_POWER: E101}
+    data = {O.WEATHER: example_weather, "e101": curve}
+
+    def output(obj):
+        return WPLib().generate(obj, data)["timeseries"].to_numpy()
+
+    named = output({**obj, O.POWER_CURVE: "e101"})
+
+    np.testing.assert_array_equal(named, output({**obj, O.POWER_CURVE: curve}))
+    np.testing.assert_array_equal(named, output({**obj, f"{Types.WIND}{SEP}{O.POWER_CURVE}": "e101"}))
+    np.testing.assert_array_equal(named, output({**obj, O.POWER_CURVE: curve.to_dict("list")}))
+
+
+def test_objects_with_and_without_a_power_curve_run_together(example_weather):
+    """In an objects table, a blank turbine_type next to a stated curve counts as none."""
+    from entise import Generator
+
+    objects = pd.DataFrame(
+        [
+            {O.ID: "type", "wind": "wplib", O.WEATHER: O.WEATHER, O.TURBINE_TYPE: "E-101/3500"},
+            {O.ID: "curve", "wind": "wplib", O.WEATHER: O.WEATHER, O.POWER_CURVE: "e101", O.NOMINAL_POWER: E101},
+        ]
+    )
+    generator = Generator(raise_on_error=True)
+    generator.add_objects(objects)
+    data = {O.WEATHER: example_weather, "e101": _library_curve("E-101/3500")}
+    _, series = generator.generate(data, workers=1, show_progress=False)
+
+    pd.testing.assert_frame_equal(series["curve"]["wind"], series["type"]["wind"])
+
+
+def test_a_missing_power_curve_table_fails_by_name(example_weather):
+    with pytest.raises(ValueError, match="'missing', which is not in the data"):
+        _series(example_weather, power_curve="missing", nominal_power=E101)
+
+
+_CURVE = {C.WIND_SPEED: [0.0, 3.0, 12.0, 25.0], C.POWER: [0.0, 1e5, 3e6, 3e6]}
+
+
+@pytest.mark.parametrize(
+    "inputs, message",
+    [
+        ({"power_curve": _CURVE, "nominal_power": E101, "turbine_type": "E-101/3500"}, "both"),
+        ({"power_curve": _CURVE}, r"needs 'nominal_power\[W\]'"),
+        ({"nominal_power": E101}, "without a 'power_curve'"),
+        ({"power_curve": _CURVE, "nominal_power": 0}, r"'nominal_power\[W\]' must be a number > 0"),
+        ({"power_curve": _CURVE, "nominal_power": -1.0}, r"'nominal_power\[W\]' must be a number > 0"),
+        ({"power_curve": _CURVE, "nominal_power": np.inf}, r"'nominal_power\[W\]' must be a number > 0"),
+        ({"power_curve": {C.WIND_SPEED: [0.0, 3.0]}, "nominal_power": E101}, r"lacks the column\(s\) \['power\[W\]'\]"),
+        (
+            {"power_curve": {**_CURVE, C.WIND_SPEED: [0.0, 3.0, 3.0, 25.0]}, "nominal_power": E101},
+            "strictly increasing",
+        ),
+        (
+            {"power_curve": {**_CURVE, C.WIND_SPEED: [0.0, 12.0, 3.0, 25.0]}, "nominal_power": E101},
+            "strictly increasing",
+        ),
+        ({"power_curve": {**_CURVE, C.WIND_SPEED: [-1.0, 3.0, 12.0, 25.0]}, "nominal_power": E101}, "wind speeds"),
+        ({"power_curve": {**_CURVE, C.WIND_SPEED: [0.0, 3.0, np.nan, 25.0]}, "nominal_power": E101}, "wind speeds"),
+        ({"power_curve": {**_CURVE, C.POWER: [0.0, -1.0, 3e6, 3e6]}, "nominal_power": E101}, "powers"),
+        ({"power_curve": {**_CURVE, C.POWER: [0.0, np.nan, 3e6, 3e6]}, "nominal_power": E101}, "powers"),
+        ({"power_curve": {C.WIND_SPEED: [3.0], C.POWER: [0.0]}, "nominal_power": E101}, "two or more"),
+        (
+            {
+                "power_curve": _CURVE,
+                "nominal_power": E101,
+                "wind_model": {"power_output_model": "power_coefficient_curve"},
+            },
+            "power_coefficient_curve",
+        ),
+    ],
+)
+def test_a_stated_power_curve_is_checked(inputs, message):
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND, f"{C.TEMP_AIR}@2m": 10.0, C.SURFACE_AIR_PRESSURE: 1e5})
+
+    with pytest.raises(ValueError, match=message):
+        _series(weather, **inputs)
+
+
+def test_a_prefixed_turbine_type_also_clashes_with_a_power_curve():
+    weather = _weather(**{f"{C.WIND_SPEED}@100m": WIND})
+    obj = {f"{Types.WIND}{SEP}{O.TURBINE_TYPE}": "E-101/3500", O.POWER_CURVE: _CURVE, O.NOMINAL_POWER: E101}
+
+    with pytest.raises(ValueError, match="both"):
+        WPLib().generate(obj, {O.WEATHER: weather})
