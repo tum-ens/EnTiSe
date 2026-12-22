@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `examples/benchmark.py` runs object counts above an example's size again. It repeats the objects under the ids `<id>__<n>` and copies their rows in tables keyed by `id`, such as the windows of the HVAC examples, so the copies pass the check for unique ids and compute what their originals do. Before, every such run failed. Running a benchmark no longer needs matplotlib; `--plot` still does. The example scripts are not part of the package. (`#158`)
+
 ## [2.2.0] Wind power curves and per-call accelerator - 2026-12-22
 
 EnTiSe 2.2.0 adds stated power curves to the wind method `wplib` and an `accelerator` argument for one generation call. Wind output is no longer rounded and keeps non-integer weather heights; the [migration guide](https://entise.readthedocs.io/en/stable/migration.html) says what that means for existing results.
