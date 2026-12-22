@@ -212,6 +212,7 @@ def test_generate_keeps_its_defaults():
         "utc": False,
         "seed": None,
         "storage": None,
+        "accelerator": None,
     }
 
 

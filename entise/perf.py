@@ -5,7 +5,10 @@ is importable and fall back to the pure-numpy path otherwise. Users can
 override the choice explicitly:
 
 - environment variable  ``ENTISE_ACCELERATOR = auto | numba | none``
-- Python API            ``entise.set_accelerator('numba')``
+- process default       ``entise.set_accelerator('numba')``
+- one generation call   ``Generator.generate(data, accelerator='none')``, also for
+  ``Generator.iter_generate``. It leaves the process default unchanged, so runs on
+  different accelerators can share a process.
 
 The three modes:
 
@@ -16,8 +19,9 @@ The three modes:
 * ``none``: force the numpy path regardless of whether numba is available.
   Useful for debugging, reproducibility, and side-by-side verification.
 
-Only functions that explicitly opt in (currently the 1R1C HVAC solver)
-consult this setting; everything else runs unchanged.
+Only functions that explicitly opt in (currently the 1R1C HVAC solver and
+the solar position of the solar gains) consult this setting; everything else
+runs unchanged.
 """
 
 from __future__ import annotations
@@ -38,6 +42,14 @@ _TASK_ACCELERATOR: ContextVar[str | None] = ContextVar("_TASK_ACCELERATOR", defa
 def _get_accelerator_mode() -> str:
     """Return the requested mode without checking Numba availability."""
     return _TASK_ACCELERATOR.get() or _ACCELERATOR
+
+
+def _check_mode(mode: str) -> str:
+    """Return ``mode`` in lower case, or raise a ``ValueError`` if it is not a valid mode."""
+    lowered = mode.lower()
+    if lowered not in _VALID:
+        raise ValueError(f"Unknown accelerator mode {mode!r}; expected one of {sorted(_VALID)}")
+    return lowered
 
 
 @contextmanager
@@ -85,8 +97,10 @@ def get_accelerator() -> str:
 def set_accelerator(mode: str) -> None:
     """Set the default accelerator for this process at runtime.
 
-    A call to ``Generator.generate()`` passes the current mode to its process
-    workers, including workers reused from an earlier call.
+    A call to ``Generator.generate()`` passes the current mode to its workers,
+    including process workers reused from an earlier call. To choose the
+    accelerator for one call only, pass ``accelerator`` to
+    ``Generator.generate()`` or ``Generator.iter_generate()`` instead.
 
     Args:
         mode: One of ``'auto'``, ``'numba'``, ``'none'``.
@@ -95,7 +109,4 @@ def set_accelerator(mode: str) -> None:
         ValueError: If ``mode`` is not one of the valid values.
     """
     global _ACCELERATOR
-    lowered = mode.lower()
-    if lowered not in _VALID:
-        raise ValueError(f"Unknown accelerator mode {mode!r}; expected one of {sorted(_VALID)}")
-    _ACCELERATOR = lowered
+    _ACCELERATOR = _check_mode(mode)
