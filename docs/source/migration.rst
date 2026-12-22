@@ -5,6 +5,21 @@ This page lists, for each release, the changes that can alter your results
 or break an existing setup, with what to do about them. The full list is in
 the changelog.
 
+Migrating to 2.2.0
+------------------
+
+**Wind output changes slightly.** The wind method ``wplib`` no longer rounds
+its time series, and it keeps non-integer weather heights such as
+``wind_speed[m s-1]@42.5m`` instead of cutting them to whole metres. Weather
+with whole-metre heights gives the same output up to the old rounding. An
+unknown ``turbine_type``, or one listed without the curve that
+``power_output_model`` reads, now raises a ``ValueError`` that names it. It
+used to fail later in windpowerlib with a ``TypeError``, so catch
+``ValueError`` if you caught that error. A call to
+``entise.set_accelerator()`` during a run no longer changes the mode for that
+run's remaining objects; pass ``accelerator=`` to ``generate()`` to choose one
+for a call.
+
 Migrating to 2.1.1
 ------------------
 
