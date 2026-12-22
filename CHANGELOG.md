@@ -12,9 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 - Added an `accelerator` argument to `Generator.generate()` and `Generator.iter_generate()`. It runs one call on `"auto"`, `"numba"` or `"none"` without changing the process default that `entise.set_accelerator()` sets, so runs on different accelerators can share a process. Sequential runs, threads and process workers all use it. An unknown mode raises the `ValueError` of `set_accelerator()` before any object is computed. The accelerator functions are now in the API reference. (`#159`)
+- The wind method `wplib` takes a stated power curve per object in place of a `turbine_type`, for turbines that windpowerlib's library lacks or lists without a curve. `power_curve` gives a table with the columns `wind_speed[m s-1]` and `power[W]`, or names one in the data. `nominal_power[W]` gives the power that the curve is normalised by; it is separate from `power[W]`, which the output is scaled to. A `ValueError` is raised when an object gives both a curve and a `turbine_type`, when the wind speeds are not strictly increasing, when a power is negative or missing, or when the nominal power is not greater than 0. Without a curve, the default turbine is unchanged. (`#160`)
+- The wind method `wplib` runs on weather without air temperature or pressure when its ModelChain settings do not read the air density, as under the defaults. Where they do (`density_correction=True` or `power_output_model="power_coefficient_curve"`), a missing column raises a `ValueError` that names the setting and the column. (`#160`)
 
 ### Changed
 - Sequential and threaded runs keep the accelerator mode they start with, as process workers already do. Before, a call to `entise.set_accelerator()` during such a run changed the mode for its remaining objects. In `Generator.iter_generate()` without `accelerator`, this applies to each chunk. (`#159`)
+- **Behavior change**: the wind method `wplib` no longer rounds its time series to three decimals, so it now equals windpowerlib's power output divided by the nominal power and scaled to `power[W]`. The summary still rounds to whole numbers, as `pvlib` does. (`#160`)
+- **Behavior change**: the wind method `wplib` keeps non-integer weather column heights, such as `wind_speed[m s-1]@42.5m`; it used to cut them to whole metres. A wind speed at exactly a non-integer `hub_height[m]` is now used as is rather than extrapolated. Weather with whole-metre heights gives the same output. (`#160`)
+- The wind method `wplib` raises a `ValueError` naming the `turbine_type` when windpowerlib's turbine library does not list it, or lists it without the power curve or power coefficient curve that `power_output_model` reads. It used to fail later in windpowerlib with a `TypeError`. (`#160`)
 
 ## [2.1.1] Ruhnau heat pump COP - 2026-12-11
 
