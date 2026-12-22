@@ -530,6 +530,19 @@ def test_objects_with_and_without_a_power_curve_run_together(example_weather):
     pd.testing.assert_frame_equal(series["curve"]["wind"], series["type"]["wind"])
 
 
+def test_the_example_power_curve_runs(example_weather):
+    """One example object names the shipped power curve in place of a turbine_type."""
+    objects = pd.read_csv(os.path.join(EXAMPLE, "wind_wplib", "objects.csv"))
+    (obj,) = objects[objects[O.POWER_CURVE].notna()].to_dict("records")
+    curve = pd.read_csv(os.path.join(EXAMPLE, "wind_wplib", "data", f"{obj[O.POWER_CURVE]}.csv"))
+
+    output = WPLib().generate(obj, {O.WEATHER: example_weather, obj[O.POWER_CURVE]: curve})["timeseries"]
+
+    assert pd.isna(obj[O.TURBINE_TYPE])
+    assert curve[C.POWER].max() == obj[O.NOMINAL_POWER]
+    assert 0 < output.to_numpy().max() <= obj[O.POWER]
+
+
 def test_a_missing_power_curve_table_fails_by_name(example_weather):
     with pytest.raises(ValueError, match="'missing', which is not in the data"):
         _series(example_weather, power_curve="missing", nominal_power=E101)

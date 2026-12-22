@@ -10,7 +10,7 @@ from entise.constants import Objects as O
 from entise.core.registry import get_strategy
 
 EXAMPLES = os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, "examples")
-TABLE_KEYS = (O.WEATHER, O.WINDOWS, O.DATETIMES)
+TABLE_KEYS = (O.WEATHER, O.WINDOWS, O.DATETIMES, O.POWER_CURVE)
 
 
 def _objects(example: str) -> pd.DataFrame:
