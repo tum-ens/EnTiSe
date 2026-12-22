@@ -2,7 +2,8 @@
 Example script Wind: windlib
 The code is identical to the jupyter notebook.
 This script demonstrates how to use the windlib method to generate wind power generation time series based on weather
-data and turbine parameters.
+data and turbine parameters. Most turbines name a windpowerlib turbine type. One gives its own power curve instead, from
+data/generic_3150kw.csv, with the nominal power the curve is normalised by.
 """
 
 import matplotlib.pyplot as plt
@@ -115,7 +116,7 @@ def analyze_results(df: dict, objects: pd.DataFrame, data: dict, save_figures: b
             merged_data["wind_speed_bin"] = pd.cut(merged_data["wind_speed"], bins)
 
             # Calculate average power for each wind speed bin
-            power_curve = merged_data.groupby("wind_speed_bin")["power"].mean()
+            power_curve = merged_data.groupby("wind_speed_bin", observed=False)["power"].mean()
 
             # Plot the power curve
             bin_centers = [(bin.left + bin.right) / 2 for bin in power_curve.index]
@@ -337,6 +338,8 @@ def analyze_results(df: dict, objects: pd.DataFrame, data: dict, save_figures: b
         obj_id = row["id"]
         if obj_id in df:
             turbine_type = row["turbine_type"] if not pd.isna(row.get("turbine_type", pd.NA)) else "Default"
+            if not pd.isna(row.get("power_curve", pd.NA)):
+                turbine_type = row["power_curve"]  # A stated power curve takes the place of a turbine type
             hub_height = row["hub_height"] if not pd.isna(row.get("hub_height", pd.NA)) else "Default"
             power = row[C.POWER] if not pd.isna(row[C.POWER]) else 1
             system_configs[obj_id] = {"turbine_type": turbine_type, "hub_height": hub_height, "power": power}

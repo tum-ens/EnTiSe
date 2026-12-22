@@ -1,6 +1,8 @@
 import logging
+import warnings
 from collections.abc import Mapping
 
+import numpy as np
 import pandas as pd
 
 from entise._optional import requires_extra
@@ -66,12 +68,15 @@ class WPLib(Method):
 
     This module integrates the windpowerlib package to compute wind turbine power
     from meteorological inputs and turbine metadata. It constructs a windpowerlib
-    ModelChain with a chosen turbine (by type/name), corrects wind speed to hub height
-    (if required), and converts met data (wind speed, temperature, pressure) into hub‑height
-    conditions and electrical output.
+    ModelChain with a chosen turbine (by type/name, or by a stated power curve), corrects wind
+    speed to hub height (if required), and converts met data (wind speed, and temperature and
+    pressure where the settings read the air density) into hub‑height conditions and electrical
+    output.
 
     Key capabilities:
     - Accept a site weather DataFrame and turbine parameters (type, hub height, rated power).
+    - Accept a stated power curve (``power_curve`` with ``nominal_power[W]``) for a turbine that
+      windpowerlib's turbine library lacks or lists without a curve.
     - Use windpowerlib's power curve–based ModelChain for robust, transparent calculations.
     - Return AC power time series along with summary KPIs (max generation, full‑load hours).
 
@@ -84,13 +89,17 @@ class WPLib(Method):
     optional_keys = {
         O.POWER: DEFAULT_POWER,
         O.TURBINE_TYPE: DEFAULT_TURBINE_TYPE,
+        # A stated power curve, in place of a turbine_type: a table, or the name of one in data.
+        O.POWER_CURVE: None,
+        # The nominal power the stated power curve is normalised by; required with a power curve.
+        O.NOMINAL_POWER: None,
         O.HUB_HEIGHT: DEFAULT_HUB_HEIGHT,
         # ModelChain settings that replace those in MODELCHAIN_PARAMS: a mapping, or the name of one in data.
         O.WIND_MODEL: None,
         O.TIMEZONE: None,
     }
     required_data = [O.WEATHER]
-    optional_data = [O.WIND_MODEL]
+    optional_data = [O.WIND_MODEL, O.POWER_CURVE]
     output_summary = {
         f"{Types.WIND}{SEP}{C.GENERATION}": "total wind power generation",
         f"{Types.WIND}{SEP}{O.GEN_MAX}": "maximum wind power generation",
@@ -126,7 +135,12 @@ class WPLib(Method):
 
                 - ``weather`` (DataFrame or str): Weather data with wind speed and direction.
                 - ``power`` (``power[W]``): System power rating in W.
-                - ``turbine_type`` (str): Type of wind turbine.
+                - ``turbine_type`` (str): Type of wind turbine, as windpowerlib's turbine library lists it.
+                - ``power_curve`` (DataFrame, mapping or str): A stated power curve in place of a
+                  ``turbine_type``, with columns ``wind_speed[m s-1]`` and ``power[W]``, or the name
+                  of such a table in ``data``.
+                - ``nominal_power`` (``nominal_power[W]``): The nominal power of the stated power
+                  curve in W; the curve is normalised by it. Required with a ``power_curve``.
                 - ``hub_height`` (``hub_height[m]``): Hub height of the turbine in m.
 
         Returns:
@@ -197,7 +211,9 @@ class WPLib(Method):
             level=0,
         )
 
-        weather["temperature"] += UConv.CELSIUS2KELVIN.value
+        # windpowerlib reads the temperature only for the air density; calculate_timeseries checks it is there.
+        if "temperature" in weather.columns.get_level_values(0):
+            weather["temperature"] += UConv.CELSIUS2KELVIN.value
 
         return weather
 
@@ -217,9 +233,10 @@ class WPLib(Method):
         # Create arrays for MultiIndex using vectorized operations
         names = [info.get(col, {}).get("name", col) for col in df.columns]
         heights = [info.get(col, {}).get("height") for col in df.columns]
-        # A wind speed without a height is taken at 10 m; other quantities at 0 m, as before.
+        # Heights stay floats, so 42.5 m is not read as 42 m. A wind speed without a height is
+        # taken at 10 m; other quantities at 0 m.
         heights = [
-            int(height) if height is not None else WIND_SPEED_HEIGHT if name == _WIND_SPEED else 0
+            float(height) if height is not None else float(WIND_SPEED_HEIGHT if name == _WIND_SPEED else 0)
             for name, height in zip(names, heights, strict=True)
         ]
         arrays = [names, heights]  # variable_name, height
@@ -261,7 +278,28 @@ class WPLib(Method):
         data_out = {
             O.WEATHER: run.table(weather_key) if weather_key in run else None,
             O.WIND_MODEL: modelchain_params(obj_out.get(O.WIND_MODEL), data),
+            O.POWER_CURVE: None,
         }
+
+        # A stated power curve takes the place of the turbine type.
+        table = self.named_table(obj_out, data, O.POWER_CURVE)
+        nominal_power = obj_out.get(O.NOMINAL_POWER)
+        obj_id = obj_out.get(O.ID)
+        if table is None:
+            if nominal_power is not None:
+                raise ValueError(
+                    f"Object '{obj_id}' gives '{O.NOMINAL_POWER}' without a '{O.POWER_CURVE}'. A "
+                    f"'{O.TURBINE_TYPE}' takes its nominal power from windpowerlib's turbine library."
+                )
+        else:
+            # The object as given, since the resolved one holds the default turbine type.
+            if self.get_with_method_backup(obj, O.TURBINE_TYPE, method_type) is not None:
+                raise ValueError(
+                    f"Object '{obj_id}' gives both a '{O.POWER_CURVE}' and a '{O.TURBINE_TYPE}'; give one of them."
+                )
+            data_out[O.POWER_CURVE] = power_curve_table(table, obj_id)
+            obj_out[O.NOMINAL_POWER] = positive_nominal_power(nominal_power, obj_id)
+            obj_out[O.TURBINE_TYPE] = None
 
         # Process weather data. The run returns a copy indexed by UTC instants.
         if data_out[O.WEATHER] is not None:
@@ -321,6 +359,155 @@ def modelchain_params(wind_model, data: dict) -> dict:
     return {**MODELCHAIN_PARAMS, **settings}
 
 
+# The weather columns windpowerlib reads for the air density, by density model, with the EnTiSe column.
+_DENSITY_INPUTS = {
+    "barometric": {"temperature": C.TEMP_AIR, "pressure": C.SURFACE_AIR_PRESSURE},
+    "ideal_gas": {"temperature": C.TEMP_AIR, "pressure": C.SURFACE_AIR_PRESSURE},
+    "interpolation_extrapolation": {"density": "density[kg m-3]"},
+}
+
+
+def check_density_inputs(weather: pd.DataFrame, params: Mapping) -> None:
+    """Check that the weather has the columns the ModelChain settings read for the air density.
+
+    windpowerlib computes the air density only for ``power_output_model="power_coefficient_curve"``
+    or ``density_correction=True``. It then reads temperature and pressure, or, with
+    ``density_model="interpolation_extrapolation"``, a density column. Otherwise the weather needs
+    neither.
+
+    Args:
+        weather: The weather as ``process_weather_data`` returns it.
+        params: The ModelChain settings.
+
+    Raises:
+        ValueError: If a column the settings read is missing; the message names the setting and the column.
+    """
+    if params.get("power_output_model") == "power_coefficient_curve":
+        reason = "power_output_model='power_coefficient_curve'"
+    elif params.get("density_correction"):
+        reason = "density_correction=True"
+    else:
+        return
+    density_model = params.get("density_model")
+    present = set(weather.columns.get_level_values(0))
+    missing = [column for name, column in _DENSITY_INPUTS.get(str(density_model), {}).items() if name not in present]
+    if missing:
+        raise ValueError(
+            f"The wind ModelChain setting {reason} reads the air density; with density_model={density_model!r} "
+            f"that needs the weather column(s) {missing}, which the weather lacks."
+        )
+
+
+# The turbine attribute each power output model reads.
+_CURVES = {"power_curve": "power curve", "power_coefficient_curve": "power coefficient curve"}
+
+
+def library_turbine(wind_turbine, turbine_type: str, hub_height, params: Mapping):
+    """Build a windpowerlib turbine of a type in windpowerlib's turbine library.
+
+    windpowerlib warns, rather than raises, when it lists no such type or no curve for it, and the
+    ModelChain then fails later. This raises at once, naming the type.
+
+    Args:
+        wind_turbine: windpowerlib's ``WindTurbine`` class.
+        turbine_type: The turbine type, as windpowerlib's ``get_turbine_types()`` lists it.
+        hub_height: The hub height in m.
+        params: The ModelChain settings; ``power_output_model`` names the curve the turbine needs.
+
+    Raises:
+        ValueError: If windpowerlib lists no such type, or lists it without the curve the settings read.
+    """
+    from windpowerlib.tools import WindpowerlibUserWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", WindpowerlibUserWarning)
+        turbine = wind_turbine(turbine_type=turbine_type, hub_height=hub_height)
+    if turbine.nominal_power is None and turbine.power_curve is None and turbine.power_coefficient_curve is None:
+        raise ValueError(
+            f"Unknown turbine type {turbine_type!r}: windpowerlib's turbine library does not list it. "
+            "windpowerlib.get_turbine_types() lists the types it has."
+        )
+    model = params.get("power_output_model")
+    if model in _CURVES and getattr(turbine, model) is None:
+        raise ValueError(
+            f"Turbine type {turbine_type!r} has no {_CURVES[model]} in windpowerlib's turbine library, "
+            f"which power_output_model={model!r} reads."
+        )
+    return turbine
+
+
+def power_curve_table(table, obj_id=None) -> pd.DataFrame:
+    """Check a stated power curve and return it as windpowerlib reads it.
+
+    Args:
+        table: A DataFrame or mapping with the columns ``wind_speed[m s-1]`` and ``power[W]``,
+            one row per point of the curve.
+        obj_id: The object's id, for the messages.
+
+    Returns:
+        pd.DataFrame: The columns ``wind_speed`` and ``value`` as floats.
+
+    Raises:
+        ValueError: If a column is missing, the curve has fewer than two points, the wind speeds are
+            negative, missing or not strictly increasing, or a power is negative or missing.
+    """
+    frame = pd.DataFrame(table)
+    missing = [column for column in (C.WIND_SPEED, C.POWER) if column not in frame.columns]
+    if missing:
+        raise ValueError(f"Object '{obj_id}': the {O.POWER_CURVE} table lacks the column(s) {missing}.")
+    speed = pd.to_numeric(frame[C.WIND_SPEED], errors="coerce").to_numpy(dtype=float)
+    power = pd.to_numeric(frame[C.POWER], errors="coerce").to_numpy(dtype=float)
+    if len(speed) < 2:
+        raise ValueError(f"Object '{obj_id}': the {O.POWER_CURVE} needs two or more points; it has {len(speed)}.")
+    if not np.isfinite(speed).all() or (speed < 0).any():
+        raise ValueError(f"Object '{obj_id}': the {O.POWER_CURVE} wind speeds must be numbers >= 0.")
+    if (np.diff(speed) <= 0).any():
+        raise ValueError(f"Object '{obj_id}': the {O.POWER_CURVE} wind speeds must be strictly increasing.")
+    if not np.isfinite(power).all() or (power < 0).any():
+        raise ValueError(f"Object '{obj_id}': the {O.POWER_CURVE} powers must be numbers >= 0.")
+    return pd.DataFrame({"wind_speed": speed, "value": power})
+
+
+def positive_nominal_power(value, obj_id=None) -> float:
+    """Return the nominal power of a stated power curve as a float.
+
+    Raises:
+        ValueError: If it is missing, not a number, or not finite and > 0.
+    """
+    if value is None:
+        raise ValueError(
+            f"Object '{obj_id}': a '{O.POWER_CURVE}' needs '{O.NOMINAL_POWER}', the power it is normalised by."
+        )
+    try:
+        nominal_power = float(value)
+    except (TypeError, ValueError):
+        nominal_power = float("nan")
+    if not (np.isfinite(nominal_power) and nominal_power > 0):
+        raise ValueError(f"Object '{obj_id}': '{O.NOMINAL_POWER}' must be a number > 0; got {value!r}.")
+    return nominal_power
+
+
+def stated_turbine(wind_turbine, power_curve: pd.DataFrame, nominal_power: float, hub_height, params: Mapping):
+    """Build a windpowerlib turbine from a stated power curve.
+
+    Args:
+        wind_turbine: windpowerlib's ``WindTurbine`` class.
+        power_curve: The curve as ``power_curve_table`` returns it.
+        nominal_power: The nominal power in W the output is normalised by.
+        hub_height: The hub height in m.
+        params: The ModelChain settings.
+
+    Raises:
+        ValueError: If ``power_output_model`` reads a curve other than the power curve.
+    """
+    model = params.get("power_output_model")
+    if model != "power_curve":
+        raise ValueError(
+            f"A stated '{O.POWER_CURVE}' needs power_output_model='power_curve'; the settings give {model!r}."
+        )
+    return wind_turbine(power_curve=power_curve.copy(), nominal_power=nominal_power, hub_height=hub_height)
+
+
 def calculate_timeseries(obj, data):
     """Calculate wind power generation time series using the windpowerlib package.
 
@@ -332,17 +519,20 @@ def calculate_timeseries(obj, data):
         obj (dict): Dictionary containing processed wind turbine parameters such as:
             - latitude: Geographic latitude in degrees
             - longitude: Geographic longitude in degrees
-            - turbine_type: Type of wind turbine
+            - turbine_type: Type of wind turbine, unless data holds a power curve
+            - nominal_power[W]: Nominal power of the stated power curve
             - hub_height: Hub height of the turbine in meters
             - power: System power rating in watts
         data (dict): Dictionary containing processed data such as:
             - weather: DataFrame with wind speed and direction data
+            - power_curve: The stated power curve as ``power_curve_table`` returns it, or None
 
     Returns:
         pd.DataFrame: Time series of wind power generation with timestamps as index.
 
     Notes:
-        - The function creates a wind turbine with the specified type and hub height.
+        - The function creates a wind turbine with the specified type, or the stated power
+          curve and nominal power, and the hub height.
         - The system is modeled using the windpowerlib ModelChain with the parameters
           defined in MODELCHAIN_PARAMS, updated by the object's ``wind_model``.
         - The output power is scaled by the system power rating.
@@ -352,20 +542,20 @@ def calculate_timeseries(obj, data):
 
     # Get objects
     power = obj[O.POWER]
-    turbine_type = obj[O.TURBINE_TYPE]
+    turbine_type = obj.get(O.TURBINE_TYPE)
     hub_height = obj[O.HUB_HEIGHT]
 
     # Get data
     weather = data[O.WEATHER]
 
-    # Create turbine model
-    turbine = WindTurbine(
-        turbine_type=turbine_type,
-        hub_height=hub_height,
-    )
-
-    # Create model chain and run model
+    # Create turbine model and model chain, and run the model
     params = data.get(O.WIND_MODEL, MODELCHAIN_PARAMS)
+    power_curve = data.get(O.POWER_CURVE)
+    if power_curve is None:
+        turbine = library_turbine(WindTurbine, turbine_type, hub_height, params)
+    else:
+        turbine = stated_turbine(WindTurbine, power_curve, obj[O.NOMINAL_POWER], hub_height, params)
+    check_density_inputs(weather, params)
     try:
         mc = ModelChain(turbine, **params).run_model(weather)
     except IndexError as err:
@@ -385,8 +575,7 @@ def calculate_timeseries(obj, data):
     # Create DataFrame and rename column
     df = pd.DataFrame(power_output, columns=[O.POWER])
 
-    # Calculate and round power (normalize by nominal power)
+    # Normalise by the nominal power and scale to the object's power. The summary rounds; the series does not.
     df[O.POWER] = df[O.POWER] / turbine.nominal_power * power
-    df = df.round(3)
 
     return df

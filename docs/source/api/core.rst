@@ -21,6 +21,12 @@ Time Series Storage
    :special-members: __enter__, __exit__
    :show-inheritance:
 
+Accelerator
+-----------
+
+.. automodule:: entise.perf
+   :members:
+
 RowExecutor
 -----------
 

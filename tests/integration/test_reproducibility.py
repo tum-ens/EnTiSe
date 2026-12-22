@@ -325,3 +325,52 @@ def _check_missing_numba_in_workers():
 
 def test_required_numba_errors_in_workers_without_numba():
     _in_fresh_process(_check_missing_numba_in_workers)
+
+
+class _ModeProbe(Generator):
+    def _process_object(self, obj, data):
+        summary = {"mode": perf._get_accelerator_mode(), "worker_pid": os.getpid()}
+        return {O.ID: obj[O.ID], K.SUMMARY: summary, K.TIMESERIES: {}}
+
+
+def _check_per_call_accelerator_in_process_workers():
+    generator = _ModeProbe(raise_on_error=True)
+    generator.add_objects([{O.ID: i} for i in range(4)])
+    perf.set_accelerator("none")
+    worker_pids = set()
+
+    # A stated mode must not stay behind in a reused worker: the call without one gets the default again.
+    for accelerator, expected in (("numba", "numba"), (None, "none"), ("auto", "auto"), (None, "none")):
+        summary, _ = generator.generate({}, workers=2, batch_size=1, show_progress=False, accelerator=accelerator)
+        pids = set(summary["worker_pid"])
+        assert os.getpid() not in pids
+        if worker_pids:
+            assert pids & worker_pids, "expected a worker from the previous run"
+        worker_pids = pids
+        assert set(summary["mode"]) == {expected}, (accelerator, summary["mode"].tolist())
+        assert perf._get_accelerator_mode() == "none"
+
+
+def test_per_call_accelerator_reaches_process_workers():
+    _in_fresh_process(_check_per_call_accelerator_in_process_workers)
+
+
+def _check_per_call_numpy_path_in_hvac_workers():
+    objects, data = _hvac_1r1c()
+    data["weather"] = data["weather"].iloc[:48]
+    generator = _HvacAcceleratorProbe(raise_on_error=True)
+    generator.add_objects([{**objects.iloc[i % len(objects)].to_dict(), O.ID: i, O.WINDOWS: None} for i in range(4)])
+    perf.set_accelerator("auto")
+
+    for accelerator, expected in (("none", "none"), (None, "numba")):
+        summary, timeseries = generator.generate(
+            data, workers=2, batch_size=1, show_progress=False, accelerator=accelerator
+        )
+        assert all(len(by_type[Types.HVAC]) == 48 for by_type in timeseries.values())
+        assert set(summary["accelerator"]) == {expected}, summary["accelerator"].tolist()
+    assert perf.get_accelerator() == "numba"
+
+
+def test_per_call_accelerator_runs_the_numpy_path_in_hvac_workers():
+    pytest.importorskip("numba")
+    _in_fresh_process(_check_per_call_numpy_path_in_hvac_workers)
