@@ -13,6 +13,13 @@ the tag checks, artifact verification and publishing workflow.
   Python 3.12 with pandas 2.3. These jobs exclude tests marked
   `native_pylpg`. Branch and merge request tests include the installation
   smoke test. Release tags verify the retained wheel and sdist separately.
+- **Numba** is installed through the `numba` extra in the `develop` job with
+  pandas 3.x and in the `main` jobs for Python 3.11 with pandas 2.2.2 and
+  Python 3.14 with pandas 3.x. These jobs run the numba-gated tests and fail
+  if numba cannot be imported. The other test jobs run without numba, so they
+  cover the numpy default and the error when numba is requested but missing.
+  Merge requests into `develop` don't run the `main` jobs, so a change to
+  their numba setup is first tested in the next merge request into `main`.
 - **Strict Sphinx** runs for `main` and release tags and fails on warnings.
 - **Native PyLPG** runs the external engine tests on Python 3.12 and reports
   failures separately while the runner baseline is established. The local

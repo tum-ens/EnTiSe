@@ -82,9 +82,11 @@ pytest tests
 ```
 
 The first command omits the installation test. The second can reach package
-indexes. Use Ruff for lint and formatting and mypy for type checks. When a
-check fails, compare with the target and report confirmed baseline failures,
-new failures, and any verification gaps. See the [CI guide](CI_CD_Guide.md)
+indexes. Tests of the numba accelerator are skipped unless numba is
+installed; install `.[dev,numba]` to run them. Use Ruff for lint and
+formatting and mypy for type checks. When a check fails, compare with the
+target and report confirmed baseline failures, new failures, and any
+verification gaps. See the [CI guide](CI_CD_Guide.md)
 for the checks run by GitLab.
 
 Before publication, review the diff against the current target. Check the
