@@ -98,7 +98,10 @@ git push origin "refs/tags/$tag"
    TestPyPI may hold an unrelated package under a dependency's name.
    Compare the wheel's SHA-256 with the manifest. Right after an upload,
    TestPyPI's index can lag behind its JSON API; `--no-cache-dir` keeps pip
-   from reusing an index page it fetched before the version appeared.
+   from reusing an index page it fetched before the version appeared. The
+   indexes' CDN can also serve a stale page for a minute or so, on PyPI as
+   well: if pip or uv finds no matching version although the JSON API lists
+   it, wait a minute and retry once.
 
    ```bash
    version=2.0.0rc1
@@ -134,7 +137,8 @@ git push origin "refs/tags/$tag"
 3. Wait for `release:verify:pypi` to verify both downloads and install the
    exact version in a clean environment. Record that result and review the
    release on [PyPI](https://pypi.org/project/entise/). For a second clean
-   install from PyPI, use the version you published.
+   install from PyPI, use the version you published. If it isn't found right
+   after the upload, wait a minute and retry once, as for TestPyPI.
 
    ```bash
    version=2.0.0
