@@ -70,11 +70,8 @@ import sys
 import time
 import warnings
 from datetime import datetime
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import matplotlib.colors as mcolors
-import matplotlib.gridspec as gridspec
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -87,6 +84,7 @@ THIS_DIR = os.path.abspath(os.path.dirname(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(THIS_DIR, ".."))
 sys.path.insert(0, REPO_ROOT)
 
+from entise.constants import Objects  # noqa: E402
 from examples.utils import load_input, run_simulation  # noqa: E402
 
 EXAMPLES_DIR = THIS_DIR
@@ -162,15 +160,30 @@ def select_methods(discovered: List[str], selectors: Sequence[str]) -> List[str]
     return out
 
 
-def scale_objects(objects: pd.DataFrame, target_n: int) -> pd.DataFrame:
+def scale_objects(objects: pd.DataFrame, data: Dict[str, Any], target_n: int) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """Return `target_n` objects and the data they need.
+
+    Above the example's count, the objects are repeated. Copy `k` of an object gets the id
+    `<id>__<k>`; the originals keep theirs. Every table in `data` with an `id` column gets the
+    rows of the original under each copy's id, so a copy computes what its original does.
+    """
     n0 = len(objects)
     if n0 <= 0:
         raise ValueError("objects.csv contains no rows")
     if target_n <= n0:
-        return objects.iloc[:target_n].reset_index(drop=True)
+        return objects.iloc[:target_n].reset_index(drop=True), data
     reps = (target_n + n0 - 1) // n0
-    out = pd.concat([objects] * reps, ignore_index=True)
-    return out.iloc[:target_n].reset_index(drop=True)
+
+    def suffixed(table: pd.DataFrame, k: int) -> pd.DataFrame:
+        return table.assign(**{Objects.ID: table[Objects.ID].astype(str) + f"__{k}"})
+
+    out = pd.concat([objects] + [suffixed(objects, k) for k in range(1, reps)], ignore_index=True)
+    keyed = {
+        key: pd.concat([table] + [suffixed(table, k) for k in range(1, reps)], ignore_index=True)
+        for key, table in data.items()
+        if isinstance(table, pd.DataFrame) and Objects.ID in table.columns
+    }
+    return out.iloc[:target_n].reset_index(drop=True), {**data, **keyed}
 
 
 def benchmark_one(
@@ -182,7 +195,7 @@ def benchmark_one(
 ) -> Dict[str, object]:
     try:
         objects, data = cached
-        objects_scaled = scale_objects(objects, num_objects)
+        objects_scaled, data_scaled = scale_objects(objects, data, num_objects)
 
         # Demote warnings locally so they never become exceptions during a run
         with warnings.catch_warnings(record=True) as wlist:
@@ -194,7 +207,7 @@ def benchmark_one(
             # warnings.filterwarnings("ignore", category=UserWarning)
 
             t0 = time.perf_counter()
-            _summary, _df = run_simulation(objects_scaled, data, workers=workers)
+            _summary, _df = run_simulation(objects_scaled, data_scaled, workers=workers)
             dt = time.perf_counter() - t0
 
         # Serialize any captured warnings for visibility (non-fatal)
@@ -285,6 +298,11 @@ def _format_method_label(method: str) -> str:
 
 
 def create_plots(df: pd.DataFrame, outdir: str, prefix: str, repeats: Optional[int] = None, show: bool = True) -> None:
+    # Imported here so that running a benchmark needs no matplotlib; only plotting does.
+    import matplotlib.colors as mcolors
+    import matplotlib.gridspec as gridspec
+    import matplotlib.pyplot as plt
+
     data = df.copy()
     if data.empty:
         return
