@@ -37,9 +37,11 @@ stages:
     - !reference [.uv-job, before_script]
     - uv venv --python "$(command -v python)"
     - export PATH="$CI_PROJECT_DIR/.venv/bin:$PATH"
-    - uv pip install --build-constraints .gitlab/ci/build-constraints.txt -e ".[dev]" "$PANDAS_SPEC" "uv==$UV_VERSION"
+    - uv pip install --build-constraints .gitlab/ci/build-constraints.txt -e ".[$EXTRAS]" "$PANDAS_SPEC" "uv==$UV_VERSION"
   variables:
     PANDAS_SPEC: "pandas>=3,<4"
+    # Test entries that set "dev,numba" run the numba-gated tests; the others cover the numpy default.
+    EXTRAS: "dev"
 
 lint:
   extends: .python-job
@@ -58,6 +60,11 @@ lint:
   script:
     - python -c "import pandas; print('pandas', pandas.__version__)"
     - |
+      # Fail rather than let the numba-gated tests skip when the numba extra did not install.
+      case ",$EXTRAS," in
+        *,numba,*) python -c "import numba; print('numba', numba.__version__)" ;;
+      esac
+    - |
       # Release jobs install the retained artifacts in release:install.
       set --
       if [ -n "${CI_COMMIT_TAG:-}" ]; then
@@ -75,7 +82,9 @@ test:develop:
   extends: .test
   parallel:
     matrix:
-      - PANDAS_SPEC: ["pandas>=2.3,<3", "pandas>=3,<4"]
+      - PANDAS_SPEC: "pandas>=2.3,<3"
+      - PANDAS_SPEC: "pandas>=3,<4"
+        EXTRAS: "dev,numba"
   rules:
     - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "develop" || $CI_COMMIT_BRANCH == "develop"'
 
@@ -84,13 +93,18 @@ test:main:
   image: python:${PYTHON_VERSION}-bookworm
   parallel:
     matrix:
-      # Keep the support matrix from #120 for main and every release tag.
+      # Keep the support matrix from #120 for main and every release tag. The oldest and newest
+      # entries also install numba (#163).
       - PYTHON_VERSION: "3.11"
         PANDAS_SPEC: "pandas==2.2.2"
+        EXTRAS: "dev,numba"
       - PYTHON_VERSION: "3.12"
         PANDAS_SPEC: "pandas>=2.3,<3"
-      - PYTHON_VERSION: ["3.11", "3.12", "3.13", "3.14"]
+      - PYTHON_VERSION: ["3.11", "3.12", "3.13"]
         PANDAS_SPEC: "pandas>=3,<4"
+      - PYTHON_VERSION: "3.14"
+        PANDAS_SPEC: "pandas>=3,<4"
+        EXTRAS: "dev,numba"
   rules:
     - if: *release_tag
     - if: &main_pipeline '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main" || $CI_COMMIT_BRANCH == "main"'
